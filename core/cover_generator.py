@@ -5,10 +5,12 @@ Produces high-resolution 1200x1800 (2:3) E-Ink optimized covers without AI:
      - Full-bleed cover formatting for real PDF graphic covers or custom book covers.
      - Editorial framed layout for web article hero images (og:image / featured image).
   2. Deterministic generative fallback (seeded from title + author hash):
-     - 'bauhaus': Constructivist / Bauhaus geometric print composition.
+     - 'bauhaus': Constructivist / Bauhaus modular geometric print composition.
      - 'topo': Mathematical topographic ridge-wave engraving.
      - 'swiss': International Typographic / Swiss grid with diagonal hatching.
-     - 'monogram': Monumental architectural initial emblem.
+     - 'constructivist': Avant-garde diagonal wedge, disk, and tension-line poster.
+     - 'halftone': Mid-century optical print halftone dot-matrix wave field.
+     - 'orbits': Scientific astronomical arcs, meridians, and nodal geometry.
 """
 
 import hashlib
@@ -23,8 +25,8 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps
 COVER_W = 1200
 COVER_H = 1800
 
-GENERATIVE_STYLES = ("bauhaus", "topo", "swiss", "monogram")
-VALID_COVER_STYLES = ("auto", "bauhaus", "topo", "swiss", "monogram")
+GENERATIVE_STYLES = ("bauhaus", "topo", "swiss", "constructivist", "halftone", "orbits")
+VALID_COVER_STYLES = ("auto", "bauhaus", "topo", "swiss", "constructivist", "halftone", "orbits")
 
 # Restrained high-contrast print palettes (crisp in both 16-level E-Ink grayscale and color)
 EDITORIAL_PALETTES = (
@@ -663,8 +665,8 @@ def _render_swiss_cover(title: str, author: str, sitename: str, palette: dict, r
     return img.resize((COVER_W, COVER_H), Image.Resampling.LANCZOS)
 
 
-def _render_monogram_cover(title: str, author: str, sitename: str, palette: dict, rng: random.Random) -> Image.Image:
-    """Architectural monumental initial emblem cover with engraved geometric backing (2x supersampled)."""
+def _render_constructivist_cover(title: str, author: str, sitename: str, palette: dict, rng: random.Random) -> Image.Image:
+    """Avant-garde Constructivist diagonal wedge, focal disk, and tension lines cover (2x supersampled)."""
     s = 2
     w, h = COVER_W * s, COVER_H * s
     img = Image.new("RGB", (w, h), palette["paper"])
@@ -675,76 +677,248 @@ def _render_monogram_cover(title: str, author: str, sitename: str, palette: dict
 
     draw.rectangle([(36 * s, 36 * s), (w - 36 * s, h - 36 * s)], outline=palette["ink"], width=3 * s)
 
-    # Upper artwork emblem frame (52% height)
-    art_top = 84 * s
-    art_h = 920 * s
-    art_bottom = art_top + art_h
+    title_bottom = _draw_header_typography(
+        draw, title, author, palette,
+        x_margin=margin, top_y=84 * s, max_w=inner_w, max_title_h=440 * s, scale=s,
+    )
 
-    panel = Image.new("RGB", (inner_w, art_h), palette["accent"])
+    art_top = max(460 * s, min(650 * s, title_bottom + 72 * s))
+    art_bottom = h - 140 * s
+    art_h = art_bottom - art_top
+
+    panel = Image.new("RGB", (inner_w, art_h), palette["soft"])
     pdraw = ImageDraw.Draw(panel)
 
-    # Fine horizontal engraving lines across background
-    for gy in range(18, art_h, 24):
-        pdraw.line([(0, gy), (inner_w, gy)], fill=palette["ink"], width=2)
+    flip = rng.choice([False, True])
 
-    # Geometric diamond / medallion frame behind initial
-    cx, cy = inner_w // 2, art_h // 2
-    med_r = int(min(inner_w, art_h) * 0.39)
-    if rng.choice([True, False]):
-        pdraw.ellipse((cx - med_r, cy - med_r, cx + med_r, cy + med_r), fill=palette["paper"], outline=palette["ink"], width=8)
-        inner_r = int(med_r * 0.90)
-        pdraw.ellipse((cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r), outline=palette["accent"], width=4)
-    else:
-        diamond = [(cx, cy - med_r), (cx + med_r, cy), (cx, cy + med_r), (cx - med_r, cy)]
-        pdraw.polygon(diamond, fill=palette["paper"], outline=palette["ink"])
-        pdraw.line(diamond + [diamond[0]], fill=palette["ink"], width=8)
-        ir = int(med_r * 0.87)
-        idiam = [(cx, cy - ir), (cx + ir, cy), (cx, cy + ir), (cx - ir, cy)]
-        pdraw.line(idiam + [idiam[0]], fill=palette["accent"], width=4)
+    def _px(nx: float) -> int:
+        return int((1.0 - nx if flip else nx) * inner_w)
 
-    # Pick first alphanumeric character from title for the monumental initial
-    initial = "E"
-    for ch in (title or "").strip():
-        if ch.isalnum():
-            initial = ch.upper()
-            break
+    def _py(ny: float) -> int:
+        return int(ny * art_h)
 
-    mono_font = get_available_font("serif_black", size=340 * s)
-    mbbox = pdraw.textbbox((0, 0), initial, font=mono_font)
-    mw = mbbox[2] - mbbox[0]
-    mh = mbbox[3] - mbbox[1]
-    mx = cx - mw // 2 - mbbox[0]
-    my = cy - mh // 2 - mbbox[1]
-    pdraw.text((mx, my), initial, fill=palette["ink"], font=mono_font)
+    # Large structural ink triangle anchored in one corner
+    tri_base = [(_px(0.0), _py(1.0)), (_px(0.0), _py(rng.uniform(0.18, 0.34))), (_px(rng.uniform(0.68, 0.88)), _py(1.0))]
+    pdraw.polygon(tri_base, fill=palette["ink"])
+
+    # Secondary paper cut-out wedge for crisp layering
+    cut_wedge = [(_px(0.0), _py(0.55)), (_px(0.42), _py(0.76)), (_px(0.0), _py(0.92))]
+    pdraw.polygon(cut_wedge, fill=palette["paper"])
+
+    # Bold Constructivist focal circle in upper opposite quadrant
+    cx = _px(rng.uniform(0.62, 0.74))
+    cy = _py(rng.uniform(0.28, 0.40))
+    disk_r = int(min(inner_w, art_h) * rng.uniform(0.23, 0.29))
+    pdraw.ellipse((cx - disk_r, cy - disk_r, cx + disk_r, cy + disk_r), fill=palette["accent"], outline=palette["ink"], width=5)
+
+    # Dynamic diagonal accent spear piercing across the composition
+    bar_y0 = _py(rng.uniform(0.72, 0.84))
+    bar_y1 = _py(rng.uniform(0.08, 0.20))
+    bar_w = int(inner_w * 0.065)
+    spear = [
+        (_px(0.12), bar_y0),
+        (_px(0.12) + bar_w, bar_y0),
+        (_px(0.92), bar_y1),
+        (_px(0.92) - bar_w, bar_y1),
+    ]
+    pdraw.polygon(spear, fill=palette["ink"])
+
+    # Parallel crisp tension bars / counterweight stripes
+    stripe_y = _py(rng.uniform(0.52, 0.62))
+    for i in range(4):
+        sy = stripe_y + i * 28
+        pdraw.line([(_px(0.48), sy), (_px(0.94), sy)], fill=palette["ink"] if i % 2 == 0 else palette["accent"], width=9)
+
+    # Small contrasting geometric square counterweight
+    sq = int(inner_w * 0.11)
+    sx = _px(0.22) - sq // 2
+    sy = _py(0.18) - sq // 2
+    pdraw.rectangle([(sx, sy), (sx + sq, sy + sq)], fill=palette["paper"], outline=palette["ink"], width=5)
+
+    # Fine diagonal construction line
+    pdraw.line([(_px(0.0), _py(0.0)), (cx, cy)], fill=palette["ink"], width=4)
 
     img.paste(panel, (margin, art_top))
     draw.rectangle([(margin, art_top), (w - margin, art_bottom)], outline=palette["ink"], width=5 * s)
 
-    # Lower typography zone
-    author_y = art_bottom + 54 * s
-    author_txt = _clean_author_display(author) or "DIGITAL EDITION"
-    author_font = get_available_font("sans", size=28 * s)
+    footer_font = get_available_font("sans_regular", size=22 * s)
     _draw_tracked_text(
-        draw, margin, author_y, author_txt[:42],
-        author_font, palette["accent"], tracking=5 * s, align="center", box_width=inner_w,
+        draw, margin, h - 104 * s, _clean_footer_display(sitename)[:54],
+        footer_font, palette["muted"], tracking=3 * s,
+    )
+    return img.resize((COVER_W, COVER_H), Image.Resampling.LANCZOS)
+
+
+def _render_halftone_cover(title: str, author: str, sitename: str, palette: dict, rng: random.Random) -> Image.Image:
+    """Mid-century optical print halftone dot-matrix interference field cover (2x supersampled)."""
+    s = 2
+    w, h = COVER_W * s, COVER_H * s
+    img = Image.new("RGB", (w, h), palette["paper"])
+    draw = ImageDraw.Draw(img)
+
+    margin = 76 * s
+    inner_w = w - margin * 2
+
+    # Crisp double-rule top editorial band
+    draw.rectangle([(36 * s, 36 * s), (w - 36 * s, h - 36 * s)], outline=palette["ink"], width=3 * s)
+
+    title_bottom = _draw_header_typography(
+        draw, title, author, palette,
+        x_margin=margin, top_y=84 * s, max_w=inner_w, max_title_h=440 * s, scale=s,
     )
 
-    title_y = author_y + 66 * s
-    title_font, title_lines, line_h = _fit_title_block(
-        draw, title, max_width=inner_w - 40 * s, max_height=430 * s,
-        font_type="serif", start_size=88 * s, min_size=48 * s, max_lines=4,
-    )
-    cur_y = title_y
-    for line in title_lines:
-        lbbox = draw.textbbox((0, 0), line, font=title_font)
-        lw = lbbox[2] - lbbox[0]
-        draw.text((margin + (inner_w - lw) // 2, cur_y), line, fill=palette["ink"], font=title_font)
-        cur_y += line_h
+    art_top = max(460 * s, min(650 * s, title_bottom + 72 * s))
+    art_bottom = h - 140 * s
+    art_h = art_bottom - art_top
+
+    panel = Image.new("RGB", (inner_w, art_h), palette["ink"])
+    pdraw = ImageDraw.Draw(panel)
+
+    # Deterministic wave/radial interference centers
+    mode = rng.choice(["radial_interference", "diagonal_wave", "ripple"])
+    c1x, c1y = rng.uniform(0.22, 0.45), rng.uniform(0.25, 0.55)
+    c2x, c2y = rng.uniform(0.58, 0.82), rng.uniform(0.45, 0.78)
+    freq = rng.uniform(2.4, 4.2)
+    phase = rng.uniform(0, math.tau)
+    angle = rng.uniform(0.4, 1.2)
+
+    cols = 26
+    step = inner_w / (cols + 1)
+    rows = max(16, int(art_h / step) - 1)
+    off_x = (inner_w - (cols - 1) * step) / 2.0
+    off_y = (art_h - (rows - 1) * step) / 2.0
+    max_r = step * 0.44
+
+    for r in range(rows):
+        for c in range(cols):
+            u = c / max(cols - 1, 1)
+            v = r / max(rows - 1, 1)
+
+            if mode == "radial_interference":
+                d1 = math.hypot(u - c1x, v - c1y)
+                d2 = math.hypot(u - c2x, v - c2y)
+                val = 0.5 + 0.25 * math.cos(d1 * math.tau * freq + phase) + 0.25 * math.cos(d2 * math.tau * freq - phase)
+            elif mode == "diagonal_wave":
+                proj = u * math.cos(angle) + v * math.sin(angle)
+                ortho = -u * math.sin(angle) + v * math.cos(angle)
+                val = 0.5 + 0.35 * math.sin(proj * math.tau * freq + 0.7 * math.sin(ortho * math.tau * 1.5 + phase))
+            else:  # ripple
+                d1 = math.hypot(u - 0.5, v - 0.5)
+                val = 0.5 + 0.45 * math.cos(d1 * math.tau * (freq + 0.8) + phase) * math.exp(-d1 * 0.9)
+
+            val = max(0.08, min(1.0, val))
+            rad = max_r * (0.14 + 0.86 * (val ** 1.15))
+
+            cx = off_x + c * step
+            cy = off_y + r * step
+
+            # Accent dots in peak interference zones, crisp paper dots elsewhere
+            dot_col = palette["accent"] if val > 0.76 else (palette["paper"] if val > 0.42 else palette["muted"])
+            pdraw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=dot_col)
+
+    img.paste(panel, (margin, art_top))
+    draw.rectangle([(margin, art_top), (w - margin, art_bottom)], outline=palette["ink"], width=5 * s)
 
     footer_font = get_available_font("sans_regular", size=22 * s)
     _draw_tracked_text(
         draw, margin, h - 104 * s, _clean_footer_display(sitename)[:54],
-        footer_font, palette["muted"], tracking=3 * s, align="center", box_width=inner_w,
+        footer_font, palette["muted"], tracking=3 * s,
+    )
+    return img.resize((COVER_W, COVER_H), Image.Resampling.LANCZOS)
+
+
+def _render_orbits_cover(title: str, author: str, sitename: str, palette: dict, rng: random.Random) -> Image.Image:
+    """Astronomical / architectural orbital arcs, meridians, and nodal geometry cover (2x supersampled)."""
+    s = 2
+    w, h = COVER_W * s, COVER_H * s
+    img = Image.new("RGB", (w, h), palette["paper"])
+    draw = ImageDraw.Draw(img)
+
+    margin = 76 * s
+    inner_w = w - margin * 2
+
+    draw.rectangle([(36 * s, 36 * s), (w - 36 * s, h - 36 * s)], outline=palette["ink"], width=3 * s)
+
+    title_bottom = _draw_header_typography(
+        draw, title, author, palette,
+        x_margin=margin, top_y=84 * s, max_w=inner_w, max_title_h=440 * s, scale=s,
+    )
+
+    art_top = max(460 * s, min(650 * s, title_bottom + 72 * s))
+    art_bottom = h - 140 * s
+    art_h = art_bottom - art_top
+
+    dark_bg = rng.choice([True, False])
+    bg_col = palette["ink"] if dark_bg else palette["paper"]
+    line_col = palette["paper"] if dark_bg else palette["ink"]
+    sub_col = "#363D48" if dark_bg else palette["soft"]
+
+    panel = Image.new("RGB", (inner_w, art_h), bg_col)
+    pdraw = ImageDraw.Draw(panel)
+
+    cx = int(inner_w * rng.uniform(0.42, 0.58))
+    cy = int(art_h * rng.uniform(0.44, 0.56))
+    max_r = int(min(inner_w, art_h) * 0.44)
+
+    # Architectural crosshair & diagonal meridian guides
+    pdraw.line([(0, cy), (inner_w, cy)], fill=sub_col, width=3)
+    pdraw.line([(cx, 0), (cx, art_h)], fill=sub_col, width=3)
+    diag_angle = rng.uniform(0.55, 1.05)
+    dx, dy = int(math.cos(diag_angle) * inner_w), int(math.sin(diag_angle) * inner_w)
+    pdraw.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=sub_col, width=2)
+    pdraw.line([(cx - dx, cy + dy), (cx + dx, cy - dy)], fill=sub_col, width=2)
+
+    # Outer graduated degree tick ring
+    tick_r_in = int(max_r * 0.94)
+    tick_r_out = int(max_r * 1.03)
+    for deg in range(0, 360, 5):
+        rad_a = math.radians(deg)
+        r0 = tick_r_in - (20 if deg % 30 == 0 else 0)
+        x0 = cx + int(math.cos(rad_a) * r0)
+        y0 = cy + int(math.sin(rad_a) * r0)
+        x1 = cx + int(math.cos(rad_a) * tick_r_out)
+        y1 = cy + int(math.sin(rad_a) * tick_r_out)
+        pdraw.line([(x0, y0), (x1, y1)], fill=line_col if deg % 30 == 0 else sub_col, width=5 if deg % 30 == 0 else 3)
+
+    # Concentric orbital rings + partial bold accent arcs
+    num_rings = 6
+    for idx in range(1, num_rings + 1):
+        r = int(max_r * (idx / num_rings))
+        stroke_w = 6 if idx in (2, 4, 6) else 4
+        pdraw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=line_col if idx % 2 == 0 else sub_col, width=stroke_w)
+
+        # Bold partial accent arc on alternating rings
+        if idx in (2, 4, 5):
+            a0 = rng.randint(0, 359)
+            span = rng.randint(65, 155)
+            pdraw.arc((cx - r, cy - r, cx + r, cy + r), start=a0, end=a0 + span, fill=palette["accent"], width=16)
+
+        # Solid planetary node positioned deterministically on each orbit
+        node_ang = math.radians(rng.uniform(0, 360))
+        nx = cx + int(math.cos(node_ang) * r)
+        ny = cy + int(math.sin(node_ang) * r)
+        nr = 28 if idx == 4 else (22 if idx % 2 == 0 else 14)
+        n_fill = palette["accent"] if idx in (2, 5) else line_col
+        pdraw.ellipse((nx - nr, ny - nr, nx + nr, ny + nr), fill=n_fill, outline=bg_col, width=5)
+
+    # Off-center secondary intersecting harmonic circle
+    sec_ang = math.radians(rng.uniform(0, 360))
+    scx = cx + int(math.cos(sec_ang) * max_r * 0.34)
+    scy = cy + int(math.sin(sec_ang) * max_r * 0.34)
+    sr = int(max_r * 0.56)
+    pdraw.ellipse((scx - sr, scy - sr, scx + sr, scy + sr), outline=palette["accent"], width=7)
+
+    # Central focal core
+    core_r = int(max_r * 0.13)
+    pdraw.ellipse((cx - core_r, cy - core_r, cx + core_r, cy + core_r), fill=palette["accent"], outline=line_col, width=6)
+
+    img.paste(panel, (margin, art_top))
+    draw.rectangle([(margin, art_top), (w - margin, art_bottom)], outline=palette["ink"], width=5 * s)
+
+    footer_font = get_available_font("sans_regular", size=22 * s)
+    _draw_tracked_text(
+        draw, margin, h - 104 * s, _clean_footer_display(sitename)[:54],
+        footer_font, palette["muted"], tracking=3 * s,
     )
     return img.resize((COVER_W, COVER_H), Image.Resampling.LANCZOS)
 
@@ -766,7 +940,8 @@ def generate_cover_image(
       1. If `cover_image_bytes` is provided:
          - `is_full_cover=True` -> full-bleed high-resolution E-Ink cover (PDF graphic cover / custom cover).
          - `is_full_cover=False` -> editorial framed cover using the article's primary image.
-      2. Otherwise -> deterministic generative editorial artwork ('bauhaus', 'topo', 'swiss', 'monogram')
+      2. Otherwise -> deterministic generative editorial artwork
+         ('bauhaus', 'topo', 'swiss', 'constructivist', 'halftone', 'orbits')
          seeded reproducibly from the book's title and author.
     """
     if cover_image_bytes:
@@ -785,13 +960,13 @@ def generate_cover_image(
     if chosen_style not in GENERATIVE_STYLES:
         chosen_style = GENERATIVE_STYLES[rng.randrange(len(GENERATIVE_STYLES))]
 
-    if chosen_style == "bauhaus":
-        img = _render_bauhaus_cover(title, author, sitename, palette, rng)
-    elif chosen_style == "topo":
-        img = _render_topo_cover(title, author, sitename, palette, rng)
-    elif chosen_style == "swiss":
-        img = _render_swiss_cover(title, author, sitename, palette, rng)
-    else:
-        img = _render_monogram_cover(title, author, sitename, palette, rng)
-
+    renderers = {
+        "bauhaus": _render_bauhaus_cover,
+        "topo": _render_topo_cover,
+        "swiss": _render_swiss_cover,
+        "constructivist": _render_constructivist_cover,
+        "halftone": _render_halftone_cover,
+        "orbits": _render_orbits_cover,
+    }
+    img = renderers[chosen_style](title, author, sitename, palette, rng)
     return _encode_jpeg(img)

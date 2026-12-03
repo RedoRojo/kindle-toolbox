@@ -213,7 +213,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--cover", help="custom cover image path (PNG/JPEG)")
     p_web.add_argument("--cover-full", action="store_true",
                        help="render --cover full-bleed without editorial title framing")
-    p_web.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "monogram"), default="auto",
+    p_web.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "constructivist", "halftone", "orbits"), default="auto",
                        help="cover artwork style when no custom cover is given (default: auto)")
     p_web.add_argument("--no-cover", action="store_true", help="disable automatic cover generation")
     p_web.add_argument("--no-images", action="store_true", help="strip article images")
@@ -233,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--cover", help="custom cover image path (PNG/JPEG)")
     p_pdf.add_argument("--cover-full", action="store_true",
                        help="render --cover full-bleed without editorial title framing")
-    p_pdf.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "monogram"), default="auto",
+    p_pdf.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "constructivist", "halftone", "orbits"), default="auto",
                        help="cover artwork style when no custom cover is given (default: auto)")
     p_pdf.add_argument("--no-cover", action="store_true", help="disable automatic cover generation")
     p_pdf.add_argument("-o", "--output", help="output .epub file or directory")
