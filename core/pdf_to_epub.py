@@ -1,10 +1,12 @@
 """
 Versatile PDF-to-EPUB extraction engine for Kindle Toolbox.
-Handles complex multi-column layouts, automatic word de-hyphenation,
-surgical line-level footnote extraction and EPUB3 popup hyperlinking,
-margin header/footer removal, and structured chapter segmentation.
+Handles complex single- and multi-column layouts, automatic word de-hyphenation,
+surgical line-level footnote extraction (numeric and symbol markers like *, **, †, ‡)
+with EPUB3 popup hyperlinking, adaptive margin header/footer removal, content-first
+title extraction, and structured chapter/section segmentation.
 """
 
+from collections import Counter
 from html import escape as html_escape
 import re
 from pathlib import Path
@@ -39,6 +41,102 @@ DATE_SIG_REGEX = re.compile(
     r")"
 )
 
+GENERIC_TITLES = {
+    "document",
+    "documento",
+    "microsoft word",
+    "untitled",
+    "sin título",
+    "sin titulo",
+    "pdf",
+    "",
+}
+
+GENERIC_AUTHORS = {
+    "unknown author",
+    "unknown",
+    "autor desconocido",
+    "desconocido",
+    "usuario",
+    "user",
+    "admin",
+    "calibre",
+    "none",
+    "null",
+    "",
+}
+
+ARCHIVE_JUNK_WORDS = (
+    "z-library",
+    "1lib",
+    "z-lib",
+    "b-ok",
+    "libgen",
+    "oceanofpdf",
+    "dokumen",
+    "annas-archive",
+    "pdfdrive",
+)
+
+PUBLISHER_HINT_WORDS = (
+    "press",
+    "publisher",
+    "publishers",
+    "publishing",
+    "edition",
+    "edición",
+    "edicion",
+    "editorial",
+    "books",
+    "university",
+    "vintage",
+    "penguin",
+    "versobooks",
+    "verso",
+    "routledge",
+    "springer",
+    "oxford",
+    "cambridge",
+    "pathfinder",
+    "vol.",
+    "ed.",
+)
+
+NON_AUTHOR_FIRST_WORDS = {
+    "the",
+    "a",
+    "an",
+    "on",
+    "in",
+    "of",
+    "for",
+    "to",
+    "chapter",
+    "part",
+    "section",
+    "volume",
+    "vol",
+    "book",
+    "essay",
+    "essays",
+    "introduction",
+    "preface",
+    "understanding",
+    "el",
+    "la",
+    "los",
+    "las",
+    "un",
+    "una",
+    "sobre",
+    "capítulo",
+    "capitulo",
+    "parte",
+}
+
+NUMERIC_FOOTNOTE_START_RE = re.compile(r"^(\d{1,3})\s+([A-ZÁÉÍÓÚÑ\(\"“'].*)")
+SYMBOL_FOOTNOTE_START_RE = re.compile(r"^(\*{1,3}|†|‡|§)\s*([A-ZÁÉÍÓÚÑa-z\"“'\(\[].*)")
+
 
 def clean_pdf_text_artifacts(text: str) -> str:
     """
@@ -51,6 +149,155 @@ def clean_pdf_text_artifacts(text: str) -> str:
     t = text.replace("\x02", "N").replace("\x15", "N")
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x14\x16-\x1f]", "", t)
     return t
+
+
+def _join_dehyphenated_lines(lines: List[str]) -> str:
+    """Joins wrapped lines while rejoining words split by trailing hyphens."""
+    parts: List[str] = []
+    for raw in lines:
+        seg = raw.strip()
+        if not seg:
+            continue
+        if not parts:
+            parts.append(seg)
+            continue
+        prev = parts[-1]
+        if prev.endswith("-") and not prev.endswith(("--", " -")):
+            if seg[0].islower() or seg[0] in "áéíóúñ":
+                parts[-1] = prev[:-1] + seg
+            else:
+                parts[-1] = prev + seg
+        else:
+            parts.append(seg)
+    return " ".join(parts)
+
+
+def _strip_balanced_parens(text: str, predicate) -> str:
+    """
+    Removes top-level balanced (...) or [...] groups whose inner text satisfies `predicate`.
+    Handles nested parentheses such as `(1980, Pathfinder Press (NY))`.
+    """
+    out = []
+    i = 0
+    n = len(text)
+    pairs = {"(": ")", "[": "]"}
+
+    while i < n:
+        ch = text[i]
+        if ch in pairs:
+            close_ch = pairs[ch]
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                if text[j] == ch:
+                    depth += 1
+                elif text[j] == close_ch:
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                inner = text[i + 1 : j - 1]
+                if predicate(inner):
+                    i = j
+                    continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _is_junk_or_pub_parenthetical(inner: str) -> bool:
+    """Returns True if a parenthetical looks like a download tag, year, or publisher citation."""
+    low = inner.lower().strip()
+    if not low:
+        return True
+    if any(w in low for w in ARCHIVE_JUNK_WORDS):
+        return True
+    # Starts with a 4-digit year e.g. "1980, Pathfinder Press (NY)" or "1867"
+    if re.match(r"^(1[5-9]\d{2}|20\d{2})\b", low):
+        return True
+    if re.match(r"^part\s*\d+$", low):
+        return True
+    if any(w in low for w in PUBLISHER_HINT_WORDS):
+        return True
+    return False
+
+
+def _looks_like_person_name(candidate: str) -> bool:
+    """Heuristic check for whether a short string looks like an author's name."""
+    c = candidate.strip()
+    if not c or len(c) < 3 or len(c) > 55:
+        return False
+    if any(ch.isdigit() for ch in c):
+        return False
+    words = [w for w in re.split(r"\s+", c) if w]
+    if not (1 <= len(words) <= 5):
+        return False
+    first_clean = re.sub(r"[^a-zA-ZáéíóúñÁÉÍÓÚÑ]", "", words[0]).lower()
+    if first_clean in NON_AUTHOR_FIRST_WORDS:
+        return False
+    # Most words (ignoring particles like "de", "van", "von") should start uppercase
+    particles = {"de", "del", "la", "las", "los", "da", "do", "dos", "van", "von", "der", "y", "and", "&"}
+    sig_words = [w for w in words if w.lower() not in particles]
+    if not sig_words:
+        return False
+    cap_count = sum(1 for w in sig_words if w[0].isupper())
+    return cap_count == len(sig_words)
+
+
+def _strip_archive_suffixes(text: str) -> str:
+    """Removes trailing archive/split suffixes like ' - libgen.li-part-2' or '-part-2'."""
+    t = text.strip()
+    # Remove trailing archive domains + optional part suffix
+    t = re.sub(
+        r"\s*[-_]\s*(?:libgen(?:\.\w+)?|z-?lib(?:rary)?(?:\.\w+)?|1lib(?:\.\w+)?|b-ok(?:\.\w+)?|annas-archive(?:\.\w+)?)(?:[-_\s]*part[-_\s]*\d+)?\s*$",
+        "",
+        t,
+        flags=re.IGNORECASE,
+    )
+    # Remove standalone trailing split suffixes like "-part-2", "_part_3"
+    t = re.sub(r"\s*[-_]\s*part\s*[-_]?\s*\d+\s*$", "", t, flags=re.IGNORECASE)
+    return t.strip()
+
+
+def _parse_filename_metadata(filename: str) -> Tuple[str, str]:
+    """
+    Parses a best-effort (title, author) pair from a PDF filename while stripping
+    libgen/z-library tags, publication year/publisher blocks, and split-part suffixes.
+    """
+    stem = Path(filename).stem if filename else ""
+    if not stem:
+        return "", ""
+
+    cleaned = _strip_archive_suffixes(stem)
+    cleaned = _strip_balanced_parens(cleaned, _is_junk_or_pub_parenthetical)
+    cleaned = _strip_archive_suffixes(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
+
+    fn_title = cleaned
+    fn_author = ""
+
+    # Pattern 1: "Title (Author)"
+    m_paren = re.match(r"^([^(]+?)\s*\(([^()]+)\)\s*$", cleaned)
+    if m_paren:
+        cand_title = m_paren.group(1).strip()
+        cand_author = m_paren.group(2).strip()
+        if len(cand_author) > 2 and not _is_junk_or_pub_parenthetical(cand_author):
+            fn_title = cand_title
+            fn_author = cand_author
+
+    # Pattern 2: "Author - Title"
+    if not fn_author and " - " in cleaned:
+        left, right = cleaned.split(" - ", 1)
+        left = left.strip()
+        right = right.strip()
+        if right and _looks_like_person_name(left):
+            fn_author = left
+            fn_title = right
+
+    # Restore filesystem-escaped colons ("History_ Marxist" -> "History: Marxist")
+    fn_title = re.sub(r"(?<=[A-Za-z0-9])_\s+", ": ", fn_title)
+    fn_title = re.sub(r"\s+", " ", fn_title).strip(" -_")
+    fn_author = re.sub(r"\s+", " ", fn_author).strip(" -_")
+    return fn_title, fn_author
 
 
 def detect_pdf_language(lines: List[Dict[str, Any]]) -> str:
@@ -69,66 +316,93 @@ def detect_pdf_language(lines: List[Dict[str, Any]]) -> str:
 def clean_title_and_author(raw_title: str, raw_author: str, filename: str = "") -> Tuple[str, str]:
     """
     Cleans extracted PDF title and author metadata, stripping common archive/download tags
-    such as (z-library.sk, 1lib.sk, z-lib.sk), (libgen), [b-ok], etc., and inferring
-    clean values from the PDF filename when metadata is missing or generic.
+    such as (z-library.sk, 1lib.sk, z-lib.sk), (libgen), [b-ok], publication parentheticals,
+    and split suffixes, inferring clean fallback values from the filename when needed.
     """
-    junk_pattern = re.compile(
-        r"\s*[\(\[](?:z-library|1lib|z-lib|b-ok|libgen|oceanofpdf|dokumen)[\w\.\s,-]*[\)\]]",
-        re.IGNORECASE,
-    )
-    generic_titles = {"document", "documento", "microsoft word", "untitled", "sin título", "sin titulo"}
-    generic_authors = {
-        "unknown author",
-        "unknown",
-        "autor desconocido",
-        "desconocido",
-        "usuario",
-        "user",
-        "admin",
-        "none",
-        "",
-    }
-
     t = clean_pdf_text_artifacts(raw_title or "").strip()
     a = clean_pdf_text_artifacts(raw_author or "").strip()
-    fn = Path(filename).stem if filename else ""
 
-    t = junk_pattern.sub("", t).strip()
-    fn_clean = junk_pattern.sub("", fn).strip()
+    t = _strip_balanced_parens(t, _is_junk_or_pub_parenthetical)
+    t = _strip_archive_suffixes(t)
+    t = re.sub(r"\.pdf$", "", t, flags=re.IGNORECASE).strip()
 
-    # Fallback to filename if title metadata is missing or generic
-    if not t or len(t) < 3 or t.lower() in generic_titles:
-        t = fn_clean
+    a = _strip_balanced_parens(a, _is_junk_or_pub_parenthetical)
+    a = _strip_archive_suffixes(a).strip()
 
-    # Parse "Title (Author)" filename convention
-    if "(" in t and ")" in t:
-        m = re.match(r"^([^(]+)\s*\(([^)]+)\)\s*$", t)
+    fn_title, fn_author = _parse_filename_metadata(filename)
+
+    # Parse "Title (Author)" if present in raw metadata title
+    if t and "(" in t and ")" in t:
+        m = re.match(r"^([^(]+?)\s*\(([^()]+)\)\s*$", t)
         if m:
-            candidate_title = m.group(1).strip()
-            candidate_author = m.group(2).strip()
-            if len(candidate_author) > 2 and not junk_pattern.search(f"({candidate_author})"):
-                t = candidate_title
-                if not a or a.lower() in generic_authors:
-                    a = candidate_author
+            cand_t = m.group(1).strip()
+            cand_a = m.group(2).strip()
+            if len(cand_a) > 2 and not _is_junk_or_pub_parenthetical(cand_a):
+                t = cand_t
+                if not a or a.lower() in GENERIC_AUTHORS:
+                    a = cand_a
 
-    # Infer author from original filename if metadata author is still generic
-    if (not a or a.lower() in generic_authors) and "(" in fn_clean:
-        m = re.match(r"^([^(]+)\s*\(([^)]+)\)", fn_clean)
-        if m:
-            candidate_author = m.group(2).strip()
-            if not junk_pattern.search(f"({candidate_author})"):
-                a = candidate_author
-                if not t:
-                    t = m.group(1).strip()
+    if not t or len(t) < 3 or t.lower() in GENERIC_TITLES:
+        t = fn_title
 
-    a = junk_pattern.sub("", a).strip()
-    if not a or a.lower() in generic_authors:
-        a = "Unknown Author"
+    if (not a or a.lower() in GENERIC_AUTHORS) and fn_author:
+        a = fn_author
 
     t = re.sub(r"\s+", " ", t).strip(" -_")
     a = re.sub(r"\s+", " ", a).strip(" -_")
 
-    return t or "Digital Book", a or "Unknown Author"
+    if not a or a.lower() in GENERIC_AUTHORS:
+        a = "Unknown Author"
+
+    return t or "Digital Book", a
+
+
+def extract_pdf_cover_image(page: pymupdf.Page) -> Optional[bytes]:
+    """
+    Detects whether an opening PDF page is a true visual book cover (artwork/photo cover
+    rather than a scanned prose page or plain-text credits page) and renders it to JPEG bytes.
+    Returns None if the page is primarily text.
+    """
+    text = clean_pdf_text_artifacts(page.get_text("text")).strip()
+    # Real book covers contain short title/author text, never full paragraphs of body prose
+    if len(text) > 280:
+        return None
+    if is_title_credits_page(page):
+        return None
+
+    page_area = max(page.rect.width * page.rect.height, 1.0)
+    td = page.get_text("dict")
+    max_img_ratio = 0.0
+    for b in td.get("blocks", []):
+        if b.get("type") == 1:
+            x0, y0, x1, y1 = b.get("bbox", (0, 0, 0, 0))
+            area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+            max_img_ratio = max(max_img_ratio, area / page_area)
+
+    if max_img_ratio < 0.35:
+        return None
+
+    # Quick low-res pixel check to distinguish real cover artwork from a white scanned text page
+    probe_pix = page.get_pixmap(matrix=pymupdf.Matrix(0.4, 0.4), alpha=False)
+    samples = probe_pix.samples
+    total_px = probe_pix.width * probe_pix.height
+    if total_px <= 0:
+        return None
+
+    # Count non-white pixels (any channel < 235)
+    non_white = 0
+    for i in range(0, len(samples), 3):
+        if samples[i] < 235 or samples[i + 1] < 235 or samples[i + 2] < 235:
+            non_white += 1
+
+    if (non_white / total_px) < 0.18:
+        return None
+
+    # Render full-resolution cover image (~1200x1800 target)
+    zoom = max(1200.0 / max(page.rect.width, 1.0), 1800.0 / max(page.rect.height, 1.0), 2.0)
+    zoom = min(zoom, 4.0)
+    hi_pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    return hi_pix.tobytes("jpeg")
 
 
 def is_title_credits_page(page: pymupdf.Page) -> bool:
@@ -223,6 +497,131 @@ def extract_p1_info(page: pymupdf.Page) -> Tuple[str, str, str]:
     return title_candidate, author_candidate, credits_html
 
 
+def extract_opening_visual_title(
+    page: pymupdf.Page,
+    dominant_size: float,
+    top_margin: Optional[float] = None,
+    bottom_margin: Optional[float] = None,
+) -> Tuple[str, str, List[Tuple[float, float, float, float]]]:
+    """
+    Inspects the upper portion of the first narrative PDF page to extract the document's
+    visual title (and optional 'By ...' byline) directly from the page content.
+    Returns (visual_title, visual_author, consumed_bboxes).
+    """
+    page_w = page.rect.width
+    page_h = page.rect.height
+    t_margin = top_margin if top_margin is not None else page_h * 0.066
+    b_margin = bottom_margin if bottom_margin is not None else page_h * 0.945
+
+    candidates = []
+    td = page.get_text("dict")
+    for b in td.get("blocks", []):
+        if b.get("type") != 0:
+            continue
+        bbox = b.get("bbox", (0, 0, 0, 0))
+        if bbox[3] <= t_margin or bbox[1] >= b_margin:
+            continue
+        if bbox[1] > page_h * 0.55:
+            continue
+        for l in b.get("lines", []):
+            spans = l.get("spans", [])
+            if not spans:
+                continue
+            txt = clean_pdf_text_artifacts("".join(s["text"] for s in spans)).strip()
+            if not txt:
+                continue
+            lbbox = l.get("bbox", bbox)
+            sz = _line_dominant_size(l, dominant_size)
+            font = spans[0].get("font", "")
+            is_bold = "bold" in font.lower() or bool(spans[0].get("flags", 0) & 16)
+            candidates.append(
+                {
+                    "text": txt,
+                    "size": sz,
+                    "font": font,
+                    "is_bold": is_bold,
+                    "bbox": lbbox,
+                }
+            )
+
+    if not candidates:
+        return "", "", []
+
+    candidates.sort(key=lambda c: (c["bbox"][1], c["bbox"][0]))
+
+    def _is_isolated_number(s: str) -> bool:
+        return bool(re.match(r"^(?:\d{1,3}|[IVXLCDM]{1,6})\.?$", s.strip()))
+
+    # 1. Prefer lines with a distinctly larger font size than body text
+    min_title_size = max(dominant_size + 2.2, dominant_size * 1.20)
+    large_idxs = [
+        idx
+        for idx, c in enumerate(candidates)
+        if c["size"] >= min_title_size and not _is_isolated_number(c["text"]) and len(c["text"]) <= 120
+    ]
+
+    title_lines: List[Dict[str, Any]] = []
+    if large_idxs:
+        # Take the first prominent title block (and merge consecutive large lines of similar size)
+        first_idx = large_idxs[0]
+        base_sz = candidates[first_idx]["size"]
+        title_lines.append(candidates[first_idx])
+        last_y1 = candidates[first_idx]["bbox"][3]
+
+        for idx in range(first_idx + 1, len(candidates)):
+            c = candidates[idx]
+            gap = c["bbox"][1] - last_y1
+            if (
+                abs(c["size"] - base_sz) <= 1.8
+                and gap <= base_sz * 1.8
+                and not _is_isolated_number(c["text"])
+                and len(c["text"]) <= 120
+            ):
+                title_lines.append(c)
+                last_y1 = c["bbox"][3]
+            else:
+                break
+    else:
+        # 2. Fallback: centered ALL-CAPS title at the very top of the opening page
+        for c in candidates:
+            if _is_isolated_number(c["text"]):
+                continue
+            x0, _y0, x1, _y1 = c["bbox"]
+            is_centered = abs(((x0 + x1) / 2.0) - (page_w / 2.0)) < page_w * 0.12 and (x1 - x0) < page_w * 0.85
+            alpha = [ch for ch in c["text"] if ch.isalpha()]
+            if is_centered and len(alpha) >= 4 and c["text"] == c["text"].upper() and not c["text"].endswith("."):
+                if not title_lines or (c["bbox"][1] - title_lines[-1]["bbox"][3]) <= dominant_size * 1.8:
+                    title_lines.append(c)
+                else:
+                    break
+            elif title_lines:
+                break
+            else:
+                # First non-number line is regular body prose -> no visual title
+                break
+
+    if not title_lines:
+        return "", "", []
+
+    visual_title = _join_dehyphenated_lines([c["text"] for c in title_lines])
+    # Strip trailing footnote markers like "*" from title metadata
+    visual_title = re.sub(r"[\*†‡§]+$", "", visual_title).strip()
+    consumed_bboxes = [c["bbox"] for c in title_lines]
+
+    # Check if the immediately following line is an explicit byline ("By Author Name")
+    visual_author = ""
+    last_title_idx = candidates.index(title_lines[-1])
+    if last_title_idx + 1 < len(candidates):
+        nxt = candidates[last_title_idx + 1]
+        if (nxt["bbox"][1] - title_lines[-1]["bbox"][3]) <= dominant_size * 3.0:
+            m_by = re.match(r"^(?:by|por)\s+([A-ZÁÉÍÓÚÑ][^\d\n]{2,55})$", nxt["text"], re.IGNORECASE)
+            if m_by and _looks_like_person_name(m_by.group(1)):
+                visual_author = m_by.group(1).strip()
+                consumed_bboxes.append(nxt["bbox"])
+
+    return visual_title, visual_author, consumed_bboxes
+
+
 def is_printed_toc_page(page: pymupdf.Page) -> bool:
     """
     Detects whether a PDF page is a legacy printed table of contents with dot leaders
@@ -253,17 +652,34 @@ def is_printed_toc_page(page: pymupdf.Page) -> bool:
     return False
 
 
-def detect_page_columns(page: pymupdf.Page, top_margin: float = 56.0, bottom_margin: float = 802.0) -> Tuple[int, float]:
+def _resolve_page_margins(
+    page: pymupdf.Page,
+    top_margin: Optional[float] = None,
+    bottom_margin: Optional[float] = None,
+) -> Tuple[float, float]:
+    """Computes proportional top/bottom margins for any page size (paperback, A4, Letter)."""
+    page_h = page.rect.height
+    t_margin = top_margin if top_margin is not None else page_h * 0.066
+    b_margin = bottom_margin if bottom_margin is not None else page_h * 0.945
+    return t_margin, b_margin
+
+
+def detect_page_columns(
+    page: pymupdf.Page,
+    top_margin: Optional[float] = None,
+    bottom_margin: Optional[float] = None,
+) -> Tuple[int, float]:
     """
     Automatically detects 1-column vs 2-column layout by analyzing horizontal block distribution.
     Returns (num_columns, gutter_mid_x).
     """
     page_w = page.rect.width
     mid_x = page_w / 2.0
+    t_margin, b_margin = _resolve_page_margins(page, top_margin, bottom_margin)
 
     blocks = page.get_text("blocks")
     useful_blocks = [
-        b for b in blocks if b[4].strip() and b[3] > top_margin and b[1] < bottom_margin
+        b for b in blocks if b[4].strip() and b[3] > t_margin and b[1] < b_margin
     ]
 
     if not useful_blocks:
@@ -289,25 +705,77 @@ def detect_page_columns(page: pymupdf.Page, top_margin: float = 56.0, bottom_mar
     return 1, mid_x
 
 
+def _line_dominant_size(line: Dict[str, Any], default_size: float = 11.0) -> float:
+    """Computes the character-weighted dominant font size of a PyMuPDF line."""
+    sizes: Dict[float, int] = {}
+    for s in line.get("spans", []):
+        txt = s.get("text", "").strip()
+        if not txt:
+            continue
+        sz = round(s.get("size", default_size), 1)
+        sizes[sz] = sizes.get(sz, 0) + len(txt)
+    if not sizes:
+        spans = line.get("spans", [])
+        return round(spans[0].get("size", default_size), 1) if spans else default_size
+    return max(sizes.keys(), key=lambda k: sizes[k])
+
+
+def _match_footnote_start(line_text: str) -> Optional[Tuple[str, str]]:
+    """
+    Checks if a line starts a numeric footnote ('1 Note...') or symbol footnote
+    ('* Note...', '*Note...', '** Note...', '† Note...', '‡ Note...').
+    Returns (marker, body_without_marker) or None.
+    """
+    m_num = NUMERIC_FOOTNOTE_START_RE.match(line_text)
+    if m_num:
+        return m_num.group(1), m_num.group(2).strip()
+
+    m_sym = SYMBOL_FOOTNOTE_START_RE.match(line_text)
+    if m_sym:
+        marker = m_sym.group(1)
+        body = m_sym.group(2).strip()
+        # Guard against decorative asterisms (* * *) or punctuation-only lines
+        alpha_count = sum(1 for ch in body if ch.isalpha())
+        if alpha_count >= 3:
+            return marker, body
+
+    return None
+
+
 def extract_block_footnotes(
     block: Dict[str, Any],
     dominant_size: float = 11.0,
     page_height: float = 842.0,
-) -> Tuple[Optional[Dict[str, Any]], Dict[str, str]]:
+    page_num: int = 1,
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Inspects individual lines inside a PyMuPDF text block to isolate footnotes
-    (numbered lines in smaller type or located near the bottom of the page).
-    Prevents footnotes placed adjacent to signatures or short footers from leaking into body text.
-    Returns (filtered_body_block_or_None, {note_number: note_text}).
+    (numeric markers like '1 ...' or symbol markers like '* ...', '*...', '† ...'
+    in smaller type or located in the lower band of the page).
+    Prevents footnotes adjacent to signatures or short footers from leaking into body text.
+    Returns (filtered_body_block_or_None, list_of_footnote_dicts).
     """
     lines = block.get("lines", [])
     if not lines:
-        return None, {}
+        return None, []
 
     body_lines = []
-    footnotes = {}
-    curr_fn_num = None
-    curr_fn_lines = []
+    footnotes: List[Dict[str, Any]] = []
+    curr_fn_marker: Optional[str] = None
+    curr_fn_lines: List[str] = []
+
+    def _flush_fn():
+        nonlocal curr_fn_marker, curr_fn_lines
+        if curr_fn_marker and curr_fn_lines:
+            footnotes.append(
+                {
+                    "marker": curr_fn_marker,
+                    "text": _join_dehyphenated_lines(curr_fn_lines),
+                    "page": page_num,
+                }
+            )
+        curr_fn_marker = None
+        curr_fn_lines = []
 
     for l in lines:
         spans = l.get("spans", [])
@@ -317,36 +785,30 @@ def extract_block_footnotes(
         if not line_t:
             continue
 
-        first_span = spans[0]
-        sz = round(first_span.get("size", dominant_size), 1)
+        sz = _line_dominant_size(l, dominant_size)
         y = l.get("bbox", (0, 0, 0, 0))[1]
 
-        # Check whether the line starts a footnote entry
-        m = re.match(r"^(\d{1,3})\s+([A-ZÁÉÍÓÚÑ\(\"“].*)", line_t)
+        matched = _match_footnote_start(line_t)
         is_fn_start = False
-        if m:
+        if matched is not None:
             if sz < dominant_size - 0.7 or y > (page_height * 0.60):
                 is_fn_start = True
 
-        if is_fn_start:
-            if curr_fn_num and curr_fn_lines:
-                footnotes[curr_fn_num] = " ".join(curr_fn_lines)
-            curr_fn_num = m.group(1)
-            curr_fn_lines = [line_t]
-        elif curr_fn_num is not None:
+        if is_fn_start and matched is not None:
+            _flush_fn()
+            curr_fn_marker, body_first = matched
+            curr_fn_lines = [body_first]
+        elif curr_fn_marker is not None:
             # Continue footnote block while lines retain smaller font or lower vertical band
             if sz < dominant_size - 0.4 or y > (page_height * 0.65):
                 curr_fn_lines.append(line_t)
             else:
-                footnotes[curr_fn_num] = " ".join(curr_fn_lines)
-                curr_fn_num = None
-                curr_fn_lines = []
+                _flush_fn()
                 body_lines.append(l)
         else:
             body_lines.append(l)
 
-    if curr_fn_num and curr_fn_lines:
-        footnotes[curr_fn_num] = " ".join(curr_fn_lines)
+    _flush_fn()
 
     if not body_lines:
         return None, footnotes
@@ -369,21 +831,24 @@ def extract_page_elements(
     col_mode: str = "auto",
     dominant_font: str = "TimesNewRoman",
     dominant_size: float = 11.0,
-    top_margin: float = 56.0,
-    bottom_margin: float = 802.0,
-) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+    top_margin: Optional[float] = None,
+    bottom_margin: Optional[float] = None,
+    page_num: int = 1,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Extracts page text blocks in natural reading order:
-    - Excludes running headers and bottom margin page numbers.
+    - Excludes running headers and bottom margin page numbers using proportional margins.
     - Reads 2-column pages strictly column by column (left column first, then right column).
-    - Separates detected footnotes out of the narrative flow.
+    - Separates detected numeric and symbol footnotes out of the narrative flow,
+      including footnotes split across consecutive PyMuPDF blocks in the same column.
     """
     page_w = page.rect.width
     page_h = page.rect.height
+    t_margin, b_margin = _resolve_page_margins(page, top_margin, bottom_margin)
 
     if col_mode == "auto":
-        cols, mid_x = detect_page_columns(page, top_margin, bottom_margin)
-    elif col_mode == "2":
+        cols, mid_x = detect_page_columns(page, t_margin, b_margin)
+    elif col_mode in ("2", "double"):
         cols, mid_x = 2, page_w / 2.0
     else:
         cols, mid_x = 1, page_w / 2.0
@@ -391,55 +856,124 @@ def extract_page_elements(
     text_dict = page.get_text("dict")
     raw_blocks = text_dict.get("blocks", [])
 
-    body_blocks = []
-    page_footnotes = {}
-
+    # 1. Filter to text blocks inside the active page margins
+    in_margin_blocks = []
     for b in raw_blocks:
         if b.get("type") != 0:
             continue
-
         bbox = b.get("bbox", (0, 0, 0, 0))
-        if bbox[3] <= top_margin or bbox[1] >= bottom_margin:
+        if bbox[3] <= t_margin or bbox[1] >= b_margin:
             continue
+        in_margin_blocks.append(b)
 
-        new_b, b_fns = extract_block_footnotes(b, dominant_size=dominant_size, page_height=page_h)
-        if b_fns:
-            page_footnotes.update(b_fns)
-
-        if new_b is not None:
-            body_blocks.append(new_b)
-
+    # 2. Group blocks into ordered column sections before footnote extraction
+    # so footnotes split across consecutive PyMuPDF blocks in the same column stay joined.
     if cols == 1:
-        body_blocks.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
-        return body_blocks, page_footnotes
+        in_margin_blocks.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
+        for b in in_margin_blocks:
+            b["_col"] = 0
+        sections = [in_margin_blocks]
+    else:
+        col_left = []
+        col_right = []
+        spanning_top = []
+        spanning_bottom = []
+        gutter_left = mid_x - 30
+        gutter_right = mid_x + 30
 
-    col_left = []
-    col_right = []
-    spanning_top = []
-    spanning_bottom = []
-
-    gutter_left = mid_x - 30
-    gutter_right = mid_x + 30
-
-    for b in body_blocks:
-        x0, y0, x1, _y1 = b["bbox"]
-        if x0 < gutter_left and x1 > gutter_right:
-            if y0 < page_h * 0.35:
-                spanning_top.append(b)
+        for b in in_margin_blocks:
+            x0, y0, x1, _y1 = b["bbox"]
+            if x0 < gutter_left and x1 > gutter_right:
+                b["_col"] = 0
+                if y0 < page_h * 0.35:
+                    spanning_top.append(b)
+                else:
+                    spanning_bottom.append(b)
+            elif (x0 + x1) / 2.0 < mid_x:
+                b["_col"] = 1
+                col_left.append(b)
             else:
-                spanning_bottom.append(b)
-        elif (x0 + x1) / 2.0 < mid_x:
-            col_left.append(b)
-        else:
-            col_right.append(b)
+                b["_col"] = 2
+                col_right.append(b)
 
-    spanning_top.sort(key=lambda b: b["bbox"][1])
-    col_left.sort(key=lambda b: b["bbox"][1])
-    col_right.sort(key=lambda b: b["bbox"][1])
-    spanning_bottom.sort(key=lambda b: b["bbox"][1])
+        spanning_top.sort(key=lambda b: b["bbox"][1])
+        col_left.sort(key=lambda b: b["bbox"][1])
+        col_right.sort(key=lambda b: b["bbox"][1])
+        spanning_bottom.sort(key=lambda b: b["bbox"][1])
+        sections = [spanning_top, col_left, col_right, spanning_bottom]
 
-    ordered = spanning_top + col_left + col_right + spanning_bottom
-    return ordered, page_footnotes
+    # 3. Extract footnotes sequentially per column section
+    ordered_body_blocks: List[Dict[str, Any]] = []
+    page_footnotes: List[Dict[str, Any]] = []
+
+    for section in sections:
+        active_fn: Optional[Dict[str, Any]] = None
+        active_fn_y1: float = -1.0
+
+        for b in section:
+            # Check if this entire block continues an active footnote from the previous block
+            if active_fn is not None:
+                b_lines = b.get("lines", [])
+                first_line = b_lines[0] if b_lines else None
+                if first_line:
+                    first_txt = clean_pdf_text_artifacts(
+                        "".join(s["text"] for s in first_line.get("spans", []))
+                    ).strip()
+                    first_sz = _line_dominant_size(first_line, dominant_size)
+                    gap = b["bbox"][1] - active_fn_y1
+                    # Continuation block: immediately below active footnote, smaller font,
+                    # and does not start a new footnote marker of its own
+                    if (
+                        first_txt
+                        and _match_footnote_start(first_txt) is None
+                        and first_sz < dominant_size - 0.7
+                        and -4.0 <= gap <= dominant_size * 2.2
+                    ):
+                        cont_lines = []
+                        remaining_lines = []
+                        still_fn = True
+                        for l in b_lines:
+                            lt = clean_pdf_text_artifacts(
+                                "".join(s["text"] for s in l.get("spans", []))
+                            ).strip()
+                            if not lt:
+                                continue
+                            lsz = _line_dominant_size(l, dominant_size)
+                            ly = l.get("bbox", (0, 0, 0, 0))[1]
+                            if still_fn and _match_footnote_start(lt) is None and (
+                                lsz < dominant_size - 0.4 or ly > (page_h * 0.65)
+                            ):
+                                cont_lines.append(lt)
+                                active_fn_y1 = l.get("bbox", b["bbox"])[3]
+                            else:
+                                still_fn = False
+                                remaining_lines.append(l)
+
+                        if cont_lines:
+                            active_fn["text"] = _join_dehyphenated_lines([active_fn["text"]] + cont_lines)
+                        if not remaining_lines:
+                            continue
+                        b = dict(b)
+                        b["lines"] = remaining_lines
+
+            new_b, b_fns = extract_block_footnotes(
+                b,
+                dominant_size=dominant_size,
+                page_height=page_h,
+                page_num=page_num,
+            )
+            if b_fns:
+                page_footnotes.extend(b_fns)
+                active_fn = page_footnotes[-1]
+                active_fn_y1 = b["bbox"][3]
+            else:
+                active_fn = None
+                active_fn_y1 = -1.0
+
+            if new_b is not None:
+                ordered_body_blocks.append(new_b)
+
+    return ordered_body_blocks, page_footnotes
 
 
 def is_section_subtitle(text: str, prev_text: str = "", next_text: str = "") -> bool:
@@ -459,72 +993,193 @@ def is_section_subtitle(text: str, prev_text: str = "", next_text: str = "") -> 
     return is_terminal or is_short
 
 
-def reassemble_lines_and_dehyphenate(lines_raw: List[Dict[str, Any]]) -> List[str]:
+def _is_centered_allcaps_heading(line_obj: Dict[str, Any], text: str) -> bool:
     """
-    Reconstructs clean paragraphs from raw lines and rejoins hyphenated words broken across lines.
-    Marks internal Roman section dividers (__SUBTITLE__) and asterisms (__ASTERISM__).
+    Detects centered ALL-CAPS section headings (such as essay subheadings like
+    'LAW OF UNEVEN AND COMBINED DEVELOPMENT AND LATIN AMERICA*').
     """
-    paragraphs = []
-    current_para = []
+    if not line_obj.get("is_centered", False):
+        return False
+    clean = text.strip()
+    if not clean or len(clean) > 85:
+        return False
+    if clean.endswith("."):
+        return False
+    # Exclude pure Roman numerals (handled separately by is_section_subtitle)
+    if re.match(r"^[IVXLCDM]{1,6}\.?$", clean):
+        return False
+    alpha_chars = [ch for ch in clean if ch.isalpha()]
+    if len(alpha_chars) < 4:
+        return False
+    return clean == clean.upper()
 
-    for idx, line_obj in enumerate(lines_raw):
-        text = line_obj["text"].strip()
+
+def _reassemble_blocks_with_pages(lines_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Reconstructs semantic blocks (paragraphs, section subtitles, asterisms) from raw lines,
+    rejoining hyphenated words and tracking which PDF page(s) each block originates from.
+    """
+    blocks: List[Dict[str, Any]] = []
+    current_para: List[str] = []
+    current_pages: set = set()
+    prev_line_obj: Optional[Dict[str, Any]] = None
+
+    def _flush_para():
+        nonlocal current_para, current_pages
+        if current_para:
+            blocks.append(
+                {
+                    "type": "p",
+                    "text": " ".join(current_para),
+                    "pages": set(current_pages),
+                }
+            )
+            current_para = []
+            current_pages = set()
+
+    idx = 0
+    total = len(lines_raw)
+    while idx < total:
+        line_obj = lines_raw[idx]
+        text = clean_pdf_text_artifacts(line_obj["text"]).strip()
         if not text:
+            idx += 1
             continue
 
-        text = clean_pdf_text_artifacts(text)
+        page_num = line_obj.get("page")
 
-        prev_text = current_para[-1] if current_para else (paragraphs[-1] if paragraphs else "")
+        # 1. Centered ALL-CAPS multi-line section subheading
+        if _is_centered_allcaps_heading(line_obj, text):
+            _flush_para()
+            heading_parts = [text]
+            heading_pages = {page_num} if page_num is not None else set()
+            j = idx + 1
+            while j < total:
+                nxt_obj = lines_raw[j]
+                nxt_txt = clean_pdf_text_artifacts(nxt_obj["text"]).strip()
+                if not nxt_txt:
+                    j += 1
+                    continue
+                if nxt_obj.get("page") == page_num and _is_centered_allcaps_heading(nxt_obj, nxt_txt):
+                    heading_parts.append(nxt_txt)
+                    if nxt_obj.get("page") is not None:
+                        heading_pages.add(nxt_obj["page"])
+                    j += 1
+                else:
+                    break
+            blocks.append(
+                {
+                    "type": "subtitle",
+                    "text": _join_dehyphenated_lines(heading_parts),
+                    "pages": heading_pages,
+                }
+            )
+            prev_line_obj = lines_raw[j - 1]
+            idx = j
+            continue
+
+        prev_text = current_para[-1] if current_para else (blocks[-1]["text"] if blocks else "")
         next_text = ""
-        for next_idx in range(idx + 1, min(idx + 6, len(lines_raw))):
+        for next_idx in range(idx + 1, min(idx + 6, total)):
             cand = clean_pdf_text_artifacts(lines_raw[next_idx]["text"]).strip()
             if cand:
                 next_text = cand
                 break
 
-        # 1. Standalone Roman numeral section subtitle
+        # 2. Standalone Roman numeral section subtitle (e.g., "I", "II", "III")
         if is_section_subtitle(text, prev_text, next_text):
-            if current_para:
-                paragraphs.append(" ".join(current_para))
-                current_para = []
-            paragraphs.append(f"__SUBTITLE__{text.rstrip('.')}")
+            _flush_para()
+            blocks.append(
+                {
+                    "type": "subtitle",
+                    "text": text.rstrip("."),
+                    "pages": {page_num} if page_num is not None else set(),
+                }
+            )
+            prev_line_obj = line_obj
+            idx += 1
             continue
 
-        # 2. Ornamental separator / asterism
+        # 3. Ornamental separator / asterism
         if re.match(r"^(\*{3,}|—{3,}|_{3,}|\*\s+\*\s+\*)$", text):
-            if current_para:
-                paragraphs.append(" ".join(current_para))
-                current_para = []
-            paragraphs.append("__ASTERISM__")
+            _flush_para()
+            blocks.append(
+                {
+                    "type": "asterism",
+                    "text": "* * *",
+                    "pages": {page_num} if page_num is not None else set(),
+                }
+            )
+            prev_line_obj = line_obj
+            idx += 1
             continue
 
         if not current_para:
             current_para.append(text)
+            if page_num is not None:
+                current_pages.add(page_num)
+            prev_line_obj = line_obj
+            idx += 1
             continue
 
-        prev_text = current_para[-1]
+        prev_para_text = current_para[-1]
 
         # Dehyphenate split words across line breaks (preserving explicit dashes/hyphens)
-        if prev_text.endswith("-") and not prev_text.endswith(("--", " -")):
+        if prev_para_text.endswith("-") and not prev_para_text.endswith(("--", " -")):
             if text and (text[0].islower() or text[0] in "áéíóúñ"):
-                current_para[-1] = prev_text[:-1] + text
+                current_para[-1] = prev_para_text[:-1] + text
             else:
-                current_para[-1] = prev_text + text
+                current_para[-1] = prev_para_text + text
+            if page_num is not None:
+                current_pages.add(page_num)
         else:
-            is_prev_terminal = bool(re.search(r"[\.!?:\)\]\"”']\s*$", prev_text))
+            is_prev_terminal = bool(re.search(r"[\.!?:\)\]\"”']\s*$", prev_para_text))
             is_curr_indented = line_obj.get("is_indented", False)
             is_curr_sig = bool(DATE_SIG_REGEX.match(text))
 
-            if (is_prev_terminal and (is_curr_indented or len(prev_text) < 45)) or is_curr_sig:
-                paragraphs.append(" ".join(current_para))
+            # Detect generous vertical blank space between paragraphs on the same page/column
+            has_vertical_gap = False
+            if (
+                prev_line_obj is not None
+                and prev_line_obj.get("page") == page_num
+                and prev_line_obj.get("col") == line_obj.get("col")
+                and "y1" in prev_line_obj
+                and "y0" in line_obj
+            ):
+                line_h = max(line_obj.get("size", 11.0), 10.0)
+                if (line_obj["y0"] - prev_line_obj["y1"]) > line_h * 0.9:
+                    has_vertical_gap = True
+
+            if (is_prev_terminal and (is_curr_indented or has_vertical_gap or len(prev_para_text) < 45)) or is_curr_sig:
+                _flush_para()
                 current_para = [text]
+                current_pages = {page_num} if page_num is not None else set()
             else:
                 current_para.append(text)
+                if page_num is not None:
+                    current_pages.add(page_num)
 
-    if current_para:
-        paragraphs.append(" ".join(current_para))
+        prev_line_obj = line_obj
+        idx += 1
 
-    return paragraphs
+    _flush_para()
+    return blocks
+
+
+def reassemble_lines_and_dehyphenate(lines_raw: List[Dict[str, Any]]) -> List[str]:
+    """
+    Reconstructs clean paragraphs from raw lines and rejoins hyphenated words broken across lines.
+    Marks internal section dividers (__SUBTITLE__) and asterisms (__ASTERISM__).
+    """
+    result: List[str] = []
+    for blk in _reassemble_blocks_with_pages(lines_raw):
+        if blk["type"] == "subtitle":
+            result.append(f"__SUBTITLE__{blk['text']}")
+        elif blk["type"] == "asterism":
+            result.append("__ASTERISM__")
+        else:
+            result.append(blk["text"])
+    return result
 
 
 def is_heading_line(line_text: str, font_name: str, font_size: float, dominant_size: float) -> bool:
@@ -547,46 +1202,151 @@ def is_heading_line(line_text: str, font_name: str, font_size: float, dominant_s
     return False
 
 
-def link_footnotes_in_text(text: str, footnotes: Dict[str, str], linked_set: Optional[set] = None) -> str:
+def _assign_chapter_footnote_uids(raw_footnotes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    Converts numeric footnote callouts in paragraph text into EPUB3/ARIA popup anchors
-    (epub:type="noteref" role="doc-noteref") for native floating popups on Kindle.
+    Assigns unique, XML-safe anchor IDs ('1', '2', '14', ...) to every footnote in a chapter
+    while preserving each footnote's original printed marker ('*', '**', '†', '1', ...).
+    Prevents ID collisions when multiple pages reuse '*' or restart numbering at '1'.
     """
-    for num in sorted(footnotes.keys(), key=lambda n: int(n) if n.isdigit() else 999, reverse=True):
-        pattern = re.compile(rf"(?:\b|(?<=[a-zA-ZáéíóúÁÉÍÓÚñÑ,\.\)\"”’])){num}(?=[\s,\.;:\)\"”’]|$)", re.UNICODE)
+    used_uids = set()
+    assigned: List[Dict[str, Any]] = []
+    next_seq = 1
+
+    for fn in raw_footnotes:
+        marker = str(fn["marker"]).strip()
+        if marker.isdigit() and marker not in used_uids:
+            uid = marker
+        else:
+            while str(next_seq) in used_uids:
+                next_seq += 1
+            uid = str(next_seq)
+            next_seq += 1
+        used_uids.add(uid)
+        assigned.append(
+            {
+                "uid": uid,
+                "marker": marker,
+                "text": fn["text"],
+                "page": fn.get("page"),
+            }
+        )
+    return assigned
+
+
+def _normalize_footnotes_arg(footnotes: Any) -> List[Dict[str, Any]]:
+    """Accepts either List[Dict] (new structured format) or Dict[str, str] (legacy format)."""
+    if isinstance(footnotes, list):
+        if footnotes and "uid" in footnotes[0]:
+            return footnotes
+        return _assign_chapter_footnote_uids(footnotes)
+    if isinstance(footnotes, dict):
+        items = [{"marker": str(k), "text": str(v), "page": None} for k, v in footnotes.items()]
+        return _assign_chapter_footnote_uids(items)
+    return []
+
+
+def _compile_marker_pattern(marker: str) -> re.Pattern:
+    """Compiles a safe callout regex for either numeric ('1', '14') or symbol ('*', '**', '†') markers."""
+    escaped = re.escape(marker)
+    if marker.isdigit():
+        return re.compile(
+            rf"(?:\b|(?<=[a-zA-ZáéíóúÁÉÍÓÚñÑ,\.\)\"”’])){escaped}(?=[\s,\.;:\)\"”’]|$)",
+            re.UNICODE,
+        )
+    # Symbol marker (e.g., *, **, †, ‡): match exact repetition count after text/punctuation
+    first_ch = re.escape(marker[0])
+    return re.compile(
+        rf"(?<=[A-Za-z0-9ÁÉÍÓÚÑáéíóúñ,\.\)\"”’?!])(?<!{first_ch}){escaped}(?!{first_ch})(?=[\s,\.;:\)\"”’?!]|$)",
+        re.UNICODE,
+    )
+
+
+def link_footnotes_in_text(
+    text: str,
+    footnotes: Any,
+    linked_set: Optional[set] = None,
+    pages: Optional[set] = None,
+) -> str:
+    """
+    Converts numeric or symbol ('*', '**', '†', '‡') footnote callouts in text into
+    EPUB3/ARIA popup anchors (epub:type="noteref" role="doc-noteref") for Kindle popups.
+    When `pages` is supplied, matches footnotes from those exact page(s) first so
+    repeated markers (like '*' on pages 1 and 19) always link to their own page's note.
+    """
+    fn_list = _normalize_footnotes_arg(footnotes)
+    if not fn_list:
+        return text
+
+    # Filter to unlinked footnotes matching the paragraph's page scope when available
+    candidates = [fn for fn in fn_list if linked_set is None or fn["uid"] not in linked_set]
+    if pages:
+        scoped = [fn for fn in candidates if fn.get("page") is None or fn.get("page") in pages]
+        if scoped:
+            candidates = scoped
+        else:
+            # Allow +/-1 page spillover when a paragraph crosses a page boundary
+            near_pages = set()
+            for p in pages:
+                near_pages.update((p - 1, p, p + 1))
+            candidates = [fn for fn in candidates if fn.get("page") in near_pages]
+
+    # Sort longer markers first (e.g., '**' before '*', '14' before '1')
+    def _sort_key(fn: Dict[str, Any]):
+        m = fn["marker"]
+        if m.isdigit():
+            return (1, int(m), len(m))
+        return (2, len(m), 0)
+
+    for fn in sorted(candidates, key=_sort_key, reverse=True):
+        uid = fn["uid"]
+        marker = fn["marker"]
+        if linked_set is not None and uid in linked_set:
+            continue
+        pattern = _compile_marker_pattern(marker)
         if pattern.search(text):
             if linked_set is not None:
-                linked_set.add(num)
+                linked_set.add(uid)
+            safe_marker = html_escape(marker, quote=False)
             replacement = (
-                rf'<a href="#note-{num}" id="ref-{num}" class="footnote-ref" '
-                rf'epub:type="noteref" role="doc-noteref"><sup>{num}</sup></a>'
+                f'<a href="#note-{uid}" id="ref-{uid}" class="footnote-ref" '
+                f'epub:type="noteref" role="doc-noteref"><sup>{safe_marker}</sup></a>'
             )
             text = pattern.sub(replacement, text, count=1)
     return text
 
 
-def build_footnotes_section_html(footnotes: Dict[str, str], linked_set: Optional[set] = None) -> str:
+def build_footnotes_section_html(footnotes: Any, linked_set: Optional[set] = None) -> str:
     """
     Builds the EPUB3 chapter endnotes section using semantic <aside epub:type="footnote">
     elements so Amazon Kindle, Apple Books, and modern e-readers open them as inline popups.
     """
-    if not footnotes:
+    fn_list = _normalize_footnotes_arg(footnotes)
+    if not fn_list:
         return ""
 
     items_html = []
-    sorted_keys = sorted(footnotes.keys(), key=lambda k: int(k) if k.isdigit() else 999)
 
-    for num in sorted_keys:
-        raw_text = footnotes[num]
-        cleaned_text = re.sub(rf"^\s*{num}\s+", "", raw_text).strip()
+    def _display_sort_key(fn: Dict[str, Any]):
+        page = fn.get("page") if fn.get("page") is not None else 0
+        uid = fn["uid"]
+        return (page, int(uid) if uid.isdigit() else 9999)
+
+    for fn in sorted(fn_list, key=_display_sort_key):
+        uid = fn["uid"]
+        marker = fn["marker"]
+        raw_text = fn["text"]
+        # Strip duplicate leading marker if legacy dict format included it
+        cleaned_text = re.sub(rf"^\s*{re.escape(marker)}\s+", "", raw_text).strip()
         safe_body = html_escape(cleaned_text, quote=False)
-        backlink = (
-            f'<a href="#ref-{num}" class="footnote-backref" role="doc-backlink" title="Back to text">{num}.</a> '
-            if (linked_set is None or num in linked_set)
-            else f"<strong>{num}.</strong> "
-        )
+        label = f"{html_escape(marker, quote=False)}." if marker.isdigit() else html_escape(marker, quote=False)
+
+        if linked_set is None or uid in linked_set:
+            backlink = f'<a href="#ref-{uid}" class="footnote-backref" role="doc-backlink" title="Back to text">{label}</a> '
+        else:
+            backlink = f"<strong>{label}</strong> "
+
         items_html.append(
-            f'<aside id="note-{num}" class="footnote-item" epub:type="footnote" role="doc-footnote">\n'
+            f'<aside id="note-{uid}" class="footnote-item" epub:type="footnote" role="doc-footnote">\n'
             f"  <p>{backlink}<span>{safe_body}</span></p>\n"
             f"</aside>"
         )
@@ -600,14 +1360,28 @@ def build_footnotes_section_html(footnotes: Dict[str, str], linked_set: Optional
 """
 
 
+def _bbox_matches_any(bbox: Tuple[float, float, float, float], targets: List[Tuple[float, float, float, float]]) -> bool:
+    """Returns True if `bbox` closely matches any bounding box in `targets`."""
+    for tb in targets:
+        if (
+            abs(bbox[0] - tb[0]) <= 3.0
+            and abs(bbox[1] - tb[1]) <= 3.0
+            and abs(bbox[2] - tb[2]) <= 3.0
+            and abs(bbox[3] - tb[3]) <= 3.0
+        ):
+            return True
+    return False
+
+
 def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, Any]:
     """
     End-to-end PDF analysis and extraction pipeline:
-    - Cleans metadata and extracts front-matter credits while skipping printed TOC pages.
-    - Detects dominant fonts, font sizes, and multi-column layouts.
-    - Reconstructs paragraphs in natural reading order with de-hyphenation.
-    - Isolates and links footnotes per page/chapter scope.
-    - Segments content into navigable chapters with Part awareness.
+    - Extracts title and author prioritizing PDF content & embedded metadata over filename.
+    - Handles front-matter credits pages and skips printed TOC pages.
+    - Computes adaptive proportional margins and per-column indentation baselines.
+    - Extracts text in natural reading order with de-hyphenation.
+    - Isolates and links numeric and symbol (*, **, †, ‡) footnotes per page/chapter scope.
+    - Segments content into navigable chapters and subheadings with Part awareness.
     """
     path_obj = Path(pdf_path)
     if not path_obj.exists():
@@ -616,33 +1390,55 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
     with pymupdf.open(str(path_obj)) as doc:
         total_pages = len(doc)
 
-        # 1. Clean base metadata
+        # 1. Inspect embedded PDF metadata vs filename fallback
         meta = doc.metadata or {}
         raw_title = (meta.get("title") or "").strip()
         raw_author = (meta.get("author") or "").strip()
-        title, author = clean_title_and_author(raw_title, raw_author, filename=path_obj.name)
 
-        # 1.1 Inspect first page for title/credits info
+        clean_meta_title = _strip_archive_suffixes(
+            _strip_balanced_parens(clean_pdf_text_artifacts(raw_title), _is_junk_or_pub_parenthetical)
+        )
+        clean_meta_title = re.sub(r"\.pdf$", "", clean_meta_title, flags=re.IGNORECASE).strip()
+        has_embedded_title = bool(
+            clean_meta_title and len(clean_meta_title) >= 3 and clean_meta_title.lower() not in GENERIC_TITLES
+        )
+
+        title, author = clean_title_and_author(raw_title, raw_author, filename=path_obj.name)
+        has_content_title = has_embedded_title
+
+        # 1.1 Inspect first page for a real graphic cover page or a dedicated title/credits page
         edition_info = ""
+        cover_image_bytes: Optional[bytes] = None
+        cover_is_full = False
         start_pno = 0
-        if total_pages > 0 and is_title_credits_page(doc[0]):
-            p1_title, p1_author, p1_credits = extract_p1_info(doc[0])
-            if p1_title and (not title or title == path_obj.stem or len(title) > len(p1_title)):
-                cleaned_p1_t, _ = clean_title_and_author(p1_title, author, filename=path_obj.name)
-                if cleaned_p1_t:
-                    title = cleaned_p1_t
+
+        if total_pages > 1:
+            detected_cover = extract_pdf_cover_image(doc[0])
+            if detected_cover is not None:
+                cover_image_bytes = detected_cover
+                cover_is_full = True
+                start_pno = 1
+
+        if start_pno < total_pages and is_title_credits_page(doc[start_pno]):
+            p1_title, p1_author, p1_credits = extract_p1_info(doc[start_pno])
+            if p1_title:
+                has_content_title = True
+                if not has_embedded_title or len(title) >= len(p1_title):
+                    cleaned_p1_t, _ = clean_title_and_author(p1_title, author, filename=path_obj.name)
+                    if cleaned_p1_t:
+                        title = cleaned_p1_t
             if p1_author and (not author or author == "Unknown Author"):
                 _, cleaned_p1_a = clean_title_and_author(title, p1_author, filename=path_obj.name)
                 if cleaned_p1_a:
                     author = cleaned_p1_a
             edition_info = p1_credits
-            start_pno = 1
+            start_pno += 1
 
         # 1.2 Skip printed table-of-contents pages from the narrative body
         while start_pno < min(5, total_pages) and is_printed_toc_page(doc[start_pno]):
             start_pno += 1
 
-        # 2. Sample pages to identify dominant font, font size, and column mode
+        # 2. Sample pages to identify dominant font, font size, and column layout
         sample_pages = min(15, total_pages - start_pno) if total_pages > start_pno else 1
         fonts_counter: Dict[str, int] = {}
         sizes_counter: Dict[float, int] = {}
@@ -653,51 +1449,115 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             cols, _ = detect_page_columns(page)
             col_detections.append(cols)
 
+            t_m, b_m = _resolve_page_margins(page)
             td = page.get_text("dict")
             for b in td.get("blocks", []):
-                if b.get("type") == 0:
-                    for l in b.get("lines", []):
-                        for s in l.get("spans", []):
-                            f = s.get("font", "")
-                            sz = round(s.get("size", 11.0), 1)
-                            if f:
-                                fonts_counter[f] = fonts_counter.get(f, 0) + len(s.get("text", ""))
-                            sizes_counter[sz] = sizes_counter.get(sz, 0) + len(s.get("text", ""))
+                if b.get("type") != 0:
+                    continue
+                bbox = b.get("bbox", (0, 0, 0, 0))
+                if bbox[3] <= t_m or bbox[1] >= b_m:
+                    continue
+                for l in b.get("lines", []):
+                    for s in l.get("spans", []):
+                        f = s.get("font", "")
+                        sz = round(s.get("size", 11.0), 1)
+                        if f:
+                            fonts_counter[f] = fonts_counter.get(f, 0) + len(s.get("text", ""))
+                        sizes_counter[sz] = sizes_counter.get(sz, 0) + len(s.get("text", ""))
 
         dominant_font = max(fonts_counter.keys(), key=lambda k: fonts_counter[k]) if fonts_counter else "TimesNewRoman"
         dominant_size = max(sizes_counter.keys(), key=lambda k: sizes_counter[k]) if sizes_counter else 11.0
         dominant_cols = 2 if col_detections.count(2) > col_detections.count(1) else 1
 
-        # 3. Extract narrative pages
+        # 2.1 If title wasn't found in embedded PDF metadata or a credits page,
+        # extract the visual title directly from the first narrative page's content.
+        consumed_title_bboxes: List[Tuple[float, float, float, float]] = []
+        if not has_content_title and start_pno < total_pages:
+            vis_title, vis_author, vis_bboxes = extract_opening_visual_title(
+                doc[start_pno], dominant_size=dominant_size
+            )
+            if vis_title and not PART_REGEX.match(vis_title):
+                title = vis_title
+                # Consume opening visual title lines unless they are explicit chapter headings
+                # (so multi-chapter books without metadata keep their Chapter 1 heading intact)
+                if not HEADING_REGEX.search(vis_title):
+                    consumed_title_bboxes = vis_bboxes
+            if vis_author and author == "Unknown Author":
+                author = vis_author
+
+        # 3. Extract narrative pages with per-column margin & centering metadata
         raw_document_lines: List[Dict[str, Any]] = []
-        all_footnotes: Dict[str, str] = {}
-        page_footnotes_map: Dict[int, Dict[str, str]] = {}
+        all_footnotes: List[Dict[str, Any]] = []
+        page_footnotes_map: Dict[int, List[Dict[str, Any]]] = {}
 
         for pno in range(start_pno, total_pages):
             page = doc[pno]
+            page_w = page.rect.width
+            p_num = pno + 1
+
             ordered_blocks, page_fns = extract_page_elements(
                 page,
                 col_mode=col_mode,
                 dominant_font=dominant_font,
                 dominant_size=dominant_size,
+                page_num=p_num,
             )
 
-            p_num = pno + 1
             page_footnotes_map[p_num] = page_fns
-            all_footnotes.update(page_fns)
+            all_footnotes.extend(page_fns)
+
+            # Compute per-column left/right margin baselines on this page
+            col_x0s: Dict[int, List[float]] = {}
+            col_x1s: Dict[int, List[float]] = {}
+            for b in ordered_blocks:
+                c_id = b.get("_col", 0)
+                for line in b.get("lines", []):
+                    lbbox = line.get("bbox", (0, 0, 0, 0))
+                    if lbbox[2] - lbbox[0] > 40:
+                        col_x0s.setdefault(c_id, []).append(round(lbbox[0]))
+                        col_x1s.setdefault(c_id, []).append(round(lbbox[2]))
+
+            col_bounds: Dict[int, Tuple[float, float]] = {}
+            for c_id, xs in col_x0s.items():
+                # Mode of left edge (or 25th percentile) gives the true unindented margin
+                counts = Counter(xs)
+                top_val, top_cnt = counts.most_common(1)[0]
+                left_base = float(top_val) if top_cnt >= 2 else float(min(xs))
+                right_base = float(max(col_x1s.get(c_id, [page_w])))
+                col_bounds[c_id] = (left_base, right_base)
 
             for b in ordered_blocks:
+                c_id = b.get("_col", 0)
+                col_left_x, col_right_x = col_bounds.get(c_id, (0.0, page_w))
+                col_w = max(col_right_x - col_left_x, page_w * 0.4)
+                col_mid_x = (col_left_x + col_right_x) / 2.0
+
                 for line in b.get("lines", []):
                     spans = line.get("spans", [])
                     if not spans:
                         continue
+                    bbox = line.get("bbox", (0, 0, 0, 0))
+
+                    # Skip consumed visual title lines on the opening page so title isn't duplicated
+                    if pno == start_pno and consumed_title_bboxes and _bbox_matches_any(bbox, consumed_title_bboxes):
+                        continue
+
                     line_text = "".join(s["text"] for s in spans)
                     first_span = spans[0]
                     font_name = first_span.get("font", "")
-                    font_size = first_span.get("size", dominant_size)
-                    bbox = line.get("bbox", (0, 0, 0, 0))
+                    font_size = _line_dominant_size(line, dominant_size)
 
-                    is_indented = (bbox[0] % 250) > 8.0
+                    x0, y0, x1, y1 = bbox
+                    line_w = x1 - x0
+                    line_mid_x = (x0 + x1) / 2.0
+
+                    is_indented = (x0 - col_left_x) > 6.0
+                    is_centered = (
+                        line_w < col_w * 0.94
+                        and abs(line_mid_x - col_mid_x) < col_w * 0.12
+                        and (x0 - col_left_x) > 6.0
+                        and (col_right_x - x1) > 6.0
+                    )
 
                     raw_document_lines.append(
                         {
@@ -705,25 +1565,32 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                             "font": font_name,
                             "size": font_size,
                             "is_indented": is_indented,
+                            "is_centered": is_centered,
                             "page": p_num,
+                            "col": c_id,
+                            "y0": y0,
+                            "y1": y1,
                         }
                     )
 
     language = detect_pdf_language(raw_document_lines)
 
     # 4. Segment document into chapters
+    used_footnote_pages: set = set()
+
     def make_chapter_entry(cid: str, ctitle: str, cpart: str, clines: List[Dict[str, Any]]) -> Dict[str, Any]:
-        paras = reassemble_lines_and_dehyphenate(clines)
+        blocks = _reassemble_blocks_with_pages(clines)
         cpages = {l["page"] for l in clines if "page" in l}
-        cfns = {}
+        cfns: List[Dict[str, Any]] = []
         for p in sorted(cpages):
-            if p in page_footnotes_map:
-                cfns.update(page_footnotes_map[p])
+            if p in page_footnotes_map and p not in used_footnote_pages:
+                cfns.extend(page_footnotes_map[p])
+                used_footnote_pages.add(p)
         return {
             "id": cid,
             "title": ctitle,
             "part": cpart,
-            "paragraphs": paras,
+            "blocks": blocks,
             "footnotes": cfns,
         }
 
@@ -741,7 +1608,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         if is_heading_line(t, f, sz, dominant_size):
             clean_head = clean_pdf_text_artifacts(t).strip()
 
-            # Check if this heading is a top-level Part banner (e.g., "PART ONE. PHILOSOPHY")
+            # Top-level Part banner (e.g., "PART ONE. PHILOSOPHY")
             if PART_REGEX.match(clean_head):
                 if current_chap_lines:
                     if current_chap_title:
@@ -789,10 +1656,20 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             current_chap_lines.append(line_obj)
 
     if current_chap_lines:
+        if current_chap_title:
+            trailing_title = current_chap_title
+        elif not chapters:
+            # Single-essay / standalone section PDF: use the document's own title
+            trailing_title = title
+        elif current_part_title:
+            trailing_title = current_part_title
+        else:
+            trailing_title = title
+
         chapters.append(
             make_chapter_entry(
                 f"chap_{chap_counter:02d}",
-                current_chap_title or "Final Chapter",
+                trailing_title,
                 current_part_title,
                 current_chap_lines,
             )
@@ -807,39 +1684,45 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
 
     for chap in chapters:
         paras_html = []
-        chap_fns = dict(chap.get("footnotes", {}))
-        chap_linked_refs = set()
+        chap_fns = _assign_chapter_footnote_uids(chap.get("footnotes", []))
+        chap_linked_refs: set = set()
         need_no_indent = True
 
-        for p_idx, p_text in enumerate(chap["paragraphs"]):
-            if p_text.startswith("__SUBTITLE__"):
-                sub_title = html_escape(p_text.replace("__SUBTITLE__", "").strip(), quote=False)
-                paras_html.append(f'<h2 class="section-subtitle">{sub_title}</h2>')
+        for b_idx, blk in enumerate(chap["blocks"]):
+            b_type = blk["type"]
+            b_text = blk["text"]
+            b_pages = blk.get("pages") or set()
+
+            if b_type == "subtitle":
+                escaped_sub = html_escape(b_text, quote=False)
+                linked_sub = link_footnotes_in_text(
+                    escaped_sub, chap_fns, linked_set=chap_linked_refs, pages=b_pages
+                )
+                paras_html.append(f'<h2 class="section-subtitle">{linked_sub}</h2>')
                 need_no_indent = True
                 continue
 
-            if p_text == "__ASTERISM__":
+            if b_type == "asterism":
                 paras_html.append('<p class="asterism">* * *</p>')
                 need_no_indent = True
                 continue
 
-            escaped_p = html_escape(p_text, quote=False)
-            linked_p = link_footnotes_in_text(escaped_p, chap_fns, linked_set=chap_linked_refs)
+            escaped_p = html_escape(b_text, quote=False)
+            linked_p = link_footnotes_in_text(
+                escaped_p, chap_fns, linked_set=chap_linked_refs, pages=b_pages
+            )
 
-            if need_no_indent or p_idx == 0:
+            if need_no_indent or b_idx == 0:
                 p_class = ' class="no-indent"'
                 need_no_indent = False
-            elif DATE_SIG_REGEX.match(p_text):
+            elif DATE_SIG_REGEX.match(b_text):
                 p_class = ' class="signature-date"'
-            elif p_text.startswith(("(", "[")) and len(p_text) < 40:
+            elif b_text.startswith(("(", "[")) and len(b_text) < 40:
                 p_class = ' class="signature-note"'
             else:
                 p_class = ""
 
             paras_html.append(f"<p{p_class}>{linked_p}</p>")
-
-        for k in chap_fns.keys():
-            all_footnotes.pop(k, None)
 
         total_footnotes_linked += len(chap_fns)
 
@@ -856,11 +1739,14 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             }
         )
 
-    if all_footnotes and structured_chapters:
-        residual_html = build_footnotes_section_html(all_footnotes)
+    # Append any unassigned residual footnotes to the final chapter
+    residual_fns = [fn for fn in all_footnotes if fn.get("page") not in used_footnote_pages]
+    if residual_fns and structured_chapters:
+        assigned_res = _assign_chapter_footnote_uids(residual_fns)
+        residual_html = build_footnotes_section_html(assigned_res)
         structured_chapters[-1]["html_body"] += residual_html
-        structured_chapters[-1]["footnotes_count"] += len(all_footnotes)
-        total_footnotes_linked += len(all_footnotes)
+        structured_chapters[-1]["footnotes_count"] += len(assigned_res)
+        total_footnotes_linked += len(assigned_res)
 
     return {
         "title": title,
@@ -873,4 +1759,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         "chapters_count": len(structured_chapters),
         "total_footnotes": total_footnotes_linked,
         "chapters": structured_chapters,
+        "cover_image_bytes": cover_image_bytes,
+        "cover_is_full": cover_is_full,
+        "has_cover_image": cover_image_bytes is not None,
     }

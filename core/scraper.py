@@ -6,7 +6,7 @@ Generates clean semantic HTML and optimized local image assets for EPUB3 e-books
 import base64
 import io
 import re
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -376,16 +376,69 @@ def fetch_article_metadata(url: str) -> Dict[str, Any]:
     return extract_metadata_from_html(raw_html, final_url)
 
 
+def _extract_primary_image_url(soup: BeautifulSoup, base_url: str) -> str:
+    """Finds the article's primary hero image URL from OpenGraph / Twitter / link metadata."""
+    meta_selectors = [
+        ("meta", {"property": re.compile(r"^og:image(?::secure_url|:url)?$", re.I)}),
+        ("meta", {"name": re.compile(r"^twitter:image(?::src)?$", re.I)}),
+        ("meta", {"property": re.compile(r"^twitter:image$", re.I)}),
+        ("link", {"rel": re.compile(r"^image_src$", re.I)}),
+    ]
+    for tag_name, attrs in meta_selectors:
+        tag = soup.find(tag_name, attrs=attrs)
+        if not tag:
+            continue
+        raw = (tag.get("content") or tag.get("href") or "").strip()
+        if raw and not raw.startswith("data:image/svg"):
+            return urljoin(base_url, raw)
+    return ""
+
+
+def _fetch_cover_image_bytes(img_url: str, base_url: str) -> Optional[bytes]:
+    """Downloads and validates a candidate primary cover image (must be >= 300x200)."""
+    if not img_url:
+        return None
+    headers = {"User-Agent": DEFAULT_USER_AGENT, "Referer": base_url}
+    try:
+        with httpx.Client(timeout=12.0, headers=headers, follow_redirects=True) as client:
+            resp = client.get(img_url)
+            if resp.status_code != 200 or not resp.content:
+                return None
+            pil_img = Image.open(io.BytesIO(resp.content))
+            if pil_img.width < 300 or pil_img.height < 200:
+                return None
+            return resp.content
+    except Exception:
+        return None
+
+
+def _pick_fallback_article_image(images: List[Dict[str, Any]]) -> Optional[bytes]:
+    """Selects the first substantial embedded article image (>= 360x220) as a cover fallback."""
+    for img in images:
+        try:
+            pil_img = Image.open(io.BytesIO(img["content"]))
+            if pil_img.width >= 360 and pil_img.height >= 220:
+                return img["content"]
+        except Exception:
+            continue
+    return None
+
+
 def extract_clean_article(url: str, include_images: bool = True) -> Dict[str, Any]:
     """
     Full article extraction pipeline:
     - Downloads raw HTML with charset auto-detection.
+    - Extracts primary hero image (og:image / twitter:image) for editorial cover generation.
     - Pre-cleans social clutter and enforces semantic wrapping.
     - Extracts main content via Trafilatura (with BeautifulSoup fallback).
     - Normalizes headings and strips unsafe elements.
     - Downloads and optimizes local EPUB images.
     """
     raw_html, final_url = fetch_raw_html(url)
+    orig_soup = BeautifulSoup(raw_html, "html.parser")
+    primary_img_url = _extract_primary_image_url(orig_soup, final_url)
+    cover_image_bytes = _fetch_cover_image_bytes(primary_img_url, final_url)
+
     cleaned_html = pre_clean_html(raw_html)
 
     meta_info = extract_metadata_from_html(raw_html, final_url)
@@ -437,6 +490,9 @@ def extract_clean_article(url: str, include_images: bool = True) -> Dict[str, An
         for tag in soup.find_all(["img", "figure", "picture"]):
             tag.decompose()
 
+    if cover_image_bytes is None and images:
+        cover_image_bytes = _pick_fallback_article_image(images)
+
     return {
         "title": title,
         "author": author,
@@ -446,4 +502,6 @@ def extract_clean_article(url: str, include_images: bool = True) -> Dict[str, An
         "language": language,
         "html_body": str(soup),
         "images": images,
+        "cover_image_bytes": cover_image_bytes,
+        "has_cover_image": cover_image_bytes is not None,
     }

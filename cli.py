@@ -71,6 +71,16 @@ def require_pdf(path_str: str) -> Path:
     return p.resolve()
 
 
+def load_optional_cover(path_str: Optional[str]) -> Optional[bytes]:
+    """Reads an optional user-supplied cover image file."""
+    if not path_str:
+        return None
+    p = Path(path_str).expanduser()
+    if not p.is_file():
+        raise CLIError(f"cover image not found: {path_str}")
+    return p.read_bytes()
+
+
 # ---------------------------------------------------------------------------
 # Subcommand handlers
 # ---------------------------------------------------------------------------
@@ -82,6 +92,7 @@ def cmd_web(args) -> int:
     if not url.startswith(("http://", "https://")):
         raise CLIError("invalid URL: must start with http:// or https://")
 
+    cover_bytes = load_optional_cover(args.cover)
     explicit_out = resolve_output(args.output, "article.epub") if args.output else None
     log(args, f"Extracting and converting {url} ...")
     try:
@@ -93,6 +104,9 @@ def cmd_web(args) -> int:
             paragraph_style=args.style,
             generate_cover=not args.no_cover,
             output_path=explicit_out,
+            cover_style=args.cover_style,
+            cover_image_bytes=cover_bytes,
+            cover_is_full=bool(cover_bytes and args.cover_full),
         )
         if explicit_out is None:
             src = Path(res["filepath"])
@@ -114,6 +128,7 @@ def cmd_pdf(args) -> int:
     pdf_path = require_pdf(args.file)
     col_map = {"auto": "auto", "1": "single", "2": "double", "single": "single", "double": "double"}
     col_mode = col_map[args.columns]
+    cover_bytes = load_optional_cover(args.cover)
 
     explicit_out = resolve_output(args.output, f"{pdf_path.stem}.epub") if args.output else None
     log(args, f"Analyzing and converting {pdf_path.name} (columns={col_mode})...")
@@ -126,6 +141,9 @@ def cmd_pdf(args) -> int:
             paragraph_style=args.style,
             generate_cover=not args.no_cover,
             output_path=explicit_out,
+            cover_style=args.cover_style,
+            cover_image_bytes=cover_bytes,
+            cover_is_full=bool(cover_bytes and args.cover_full),
         )
         if explicit_out is None:
             src = Path(res["filepath"])
@@ -192,6 +210,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--author", help="override article author")
     p_web.add_argument("--style", choices=("book", "article"), default="book",
                        help="paragraph style: indented 'book' or spaced 'article' (default: book)")
+    p_web.add_argument("--cover", help="custom cover image path (PNG/JPEG)")
+    p_web.add_argument("--cover-full", action="store_true",
+                       help="render --cover full-bleed without editorial title framing")
+    p_web.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "monogram"), default="auto",
+                       help="cover artwork style when no custom cover is given (default: auto)")
     p_web.add_argument("--no-cover", action="store_true", help="disable automatic cover generation")
     p_web.add_argument("--no-images", action="store_true", help="strip article images")
     p_web.add_argument("-o", "--output", help="output .epub file or directory")
@@ -207,6 +230,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--author", help="override book author")
     p_pdf.add_argument("--style", choices=("book", "article"), default="book",
                        help="paragraph style: indented 'book' or spaced 'article' (default: book)")
+    p_pdf.add_argument("--cover", help="custom cover image path (PNG/JPEG)")
+    p_pdf.add_argument("--cover-full", action="store_true",
+                       help="render --cover full-bleed without editorial title framing")
+    p_pdf.add_argument("--cover-style", choices=("auto", "bauhaus", "topo", "swiss", "monogram"), default="auto",
+                       help="cover artwork style when no custom cover is given (default: auto)")
     p_pdf.add_argument("--no-cover", action="store_true", help="disable automatic cover generation")
     p_pdf.add_argument("-o", "--output", help="output .epub file or directory")
     add_common_flags(p_pdf)

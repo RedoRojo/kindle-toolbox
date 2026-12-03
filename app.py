@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, BackgroundTasks, UploadFile, File, Form
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+from core.cover_generator import VALID_COVER_STYLES, generate_cover_image
 from core.scraper import extract_clean_article
 from core.epub_generator import create_epub_book, create_multi_chapter_epub, OUTPUT_DIR
 from core.pdf_to_epub import extract_structured_pdf
@@ -35,9 +36,10 @@ app = FastAPI(
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-# In-memory caches for extracted articles and parsed PDFs
+# In-memory caches for extracted articles, parsed PDFs, and custom uploaded cover images
 EXTRACTION_CACHE: Dict[str, Dict[str, Any]] = {}
 PDF_CACHE: Dict[str, Dict[str, Any]] = {}
+COVER_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 def _build_chapter_preview(html_body: str, max_len: int = 240) -> str:
@@ -60,6 +62,10 @@ def cleanup_expired_cache_and_files() -> None:
     expired_pdf = [k for k, v in PDF_CACHE.items() if now - v["created_at"] > 3600]
     for k in expired_pdf:
         PDF_CACHE.pop(k, None)
+
+    expired_covers = [k for k, v in COVER_CACHE.items() if now - v["created_at"] > 3600]
+    for k in expired_covers:
+        COVER_CACHE.pop(k, None)
 
     try:
         for f in OUTPUT_DIR.iterdir():
@@ -91,6 +97,9 @@ class GenerateRequest(BaseModel):
     html_body: Optional[str] = None
     paragraph_style: Optional[str] = "book"  # "book" or "article"
     generate_cover: Optional[bool] = True
+    cover_style: Optional[str] = "auto"
+    cover_id: Optional[str] = None
+    cover_is_full: Optional[bool] = False
 
 
 class PdfConvertRequest(BaseModel):
@@ -99,6 +108,41 @@ class PdfConvertRequest(BaseModel):
     author: Optional[str] = None
     paragraph_style: Optional[str] = "book"
     generate_cover: Optional[bool] = True
+    cover_style: Optional[str] = "auto"
+    cover_id: Optional[str] = None
+    cover_is_full: Optional[bool] = False
+
+
+class CoverPreviewRequest(BaseModel):
+    title: str = "Digital Edition"
+    author: Optional[str] = ""
+    sitename: Optional[str] = ""
+    cover_style: Optional[str] = "auto"
+    extract_id: Optional[str] = None
+    pdf_id: Optional[str] = None
+    cover_id: Optional[str] = None
+    cover_is_full: Optional[bool] = False
+
+
+def _resolve_cover_source(
+    cover_style: Optional[str],
+    cover_id: Optional[str] = None,
+    cover_is_full: bool = False,
+    extract_id: Optional[str] = None,
+    pdf_id: Optional[str] = None,
+):
+    """Resolves custom uploaded cover image or extracted primary cover image according to style."""
+    style = cover_style if cover_style in VALID_COVER_STYLES else "auto"
+    if cover_id and cover_id in COVER_CACHE:
+        return style, COVER_CACHE[cover_id]["bytes"], bool(cover_is_full)
+    if style == "auto":
+        if extract_id and extract_id in EXTRACTION_CACHE:
+            data = EXTRACTION_CACHE[extract_id]["data"]
+            return style, data.get("cover_image_bytes"), bool(data.get("cover_is_full", False))
+        if pdf_id and pdf_id in PDF_CACHE:
+            data = PDF_CACHE[pdf_id]["data"]
+            return style, data.get("cover_image_bytes"), bool(data.get("cover_is_full", False))
+    return style, None, False
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -145,6 +189,7 @@ def extract_article_endpoint(req: ExtractRequest, background_tasks: BackgroundTa
             "url": article["url"],
             "html_body": article["html_body"],
             "images_count": len(article.get("images", [])),
+            "has_cover_image": bool(article.get("has_cover_image", False)),
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to extract article: {str(e)}")
@@ -187,12 +232,21 @@ def generate_epub_endpoint(req: GenerateRequest, background_tasks: BackgroundTas
 
     paragraph_style = req.paragraph_style if req.paragraph_style in ("book", "article") else "book"
     generate_cover = bool(req.generate_cover)
+    cover_style, custom_cover_bytes, is_full = _resolve_cover_source(
+        req.cover_style,
+        cover_id=req.cover_id,
+        cover_is_full=bool(req.cover_is_full),
+        extract_id=req.extract_id,
+    )
 
     try:
         result = create_epub_book(
             article_data=article_data,
             paragraph_style=paragraph_style,
             generate_cover=generate_cover,
+            cover_style=cover_style,
+            cover_image_bytes=custom_cover_bytes,
+            cover_is_full=is_full,
         )
         return {
             "success": True,
@@ -315,6 +369,7 @@ def analyze_pdf_endpoint(
             "dominant_cols": structured_data["dominant_cols"],
             "chapters_count": structured_data["chapters_count"],
             "total_footnotes": structured_data["total_footnotes"],
+            "has_cover_image": bool(structured_data.get("has_cover_image", False)),
             "chapters": chapters_summary,
         }
     except Exception as e:
@@ -335,21 +390,35 @@ def convert_pdf_endpoint(req: PdfConvertRequest, background_tasks: BackgroundTas
         )
 
     pdf_data = dict(PDF_CACHE[req.pdf_id]["data"])
+    chapters = [dict(c) for c in pdf_data["chapters"]]
+    old_title = pdf_data["title"]
 
     if req.title:
-        pdf_data["title"] = req.title.strip()
+        new_title = req.title.strip()
+        pdf_data["title"] = new_title
+        if len(chapters) == 1 and chapters[0]["title"] == old_title:
+            chapters[0]["title"] = new_title
     if req.author:
         pdf_data["author"] = req.author.strip()
 
     paragraph_style = req.paragraph_style if req.paragraph_style in ("book", "article") else "book"
     generate_cover = bool(req.generate_cover)
+    cover_style, custom_cover_bytes, is_full = _resolve_cover_source(
+        req.cover_style,
+        cover_id=req.cover_id,
+        cover_is_full=bool(req.cover_is_full),
+        pdf_id=req.pdf_id,
+    )
 
     try:
         result = create_multi_chapter_epub(
             book_data=pdf_data,
-            chapters=pdf_data["chapters"],
+            chapters=chapters,
             paragraph_style=paragraph_style,
             generate_cover=generate_cover,
+            cover_style=cover_style,
+            cover_image_bytes=custom_cover_bytes,
+            cover_is_full=is_full,
         )
 
         return {
@@ -363,6 +432,64 @@ def convert_pdf_endpoint(req: PdfConvertRequest, background_tasks: BackgroundTas
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to compile EPUB: {str(e)}")
+
+
+# ==========================================
+# COVER UPLOAD & LIVE PREVIEW ENDPOINTS
+# ==========================================
+
+
+@app.post("/api/cover/upload")
+def upload_cover_endpoint(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+    """Caches a user-uploaded custom cover image (PNG/JPEG/WebP) for preview & compilation."""
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="No cover image provided.")
+    try:
+        raw = file.file.read(15 * 1024 * 1024 + 1)
+    finally:
+        file.file.close()
+
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Cover image exceeds 15 MB limit.")
+
+    # Validate readable image via Pillow
+    from PIL import Image
+    import io
+
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid or unsupported image file.")
+
+    cover_id = str(uuid.uuid4())
+    COVER_CACHE[cover_id] = {"bytes": raw, "created_at": time.time()}
+    background_tasks.add_task(cleanup_expired_cache_and_files)
+    return {"cover_id": cover_id}
+
+
+@app.post("/api/cover/preview")
+def preview_cover_endpoint(req: CoverPreviewRequest):
+    """Generates a live JPEG preview of the cover artwork."""
+    style, img_bytes, is_full = _resolve_cover_source(
+        req.cover_style,
+        cover_id=req.cover_id,
+        cover_is_full=bool(req.cover_is_full),
+        extract_id=req.extract_id,
+        pdf_id=req.pdf_id,
+    )
+    try:
+        jpeg_bytes = generate_cover_image(
+            title=req.title or "Digital Edition",
+            author=req.author or "",
+            sitename=req.sitename or "",
+            cover_image_bytes=img_bytes,
+            is_full_cover=is_full,
+            style=style,
+        )
+        return Response(content=jpeg_bytes, media_type="image/jpeg")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to render cover preview: {str(e)}")
 
 
 @app.get("/api/download/{filename}")

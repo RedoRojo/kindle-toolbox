@@ -103,6 +103,135 @@ class KindleToolboxCLITests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(out_file.is_file())
 
+    def test_single_essay_visual_title_and_asterisk_footnotes(self):
+        import xml.etree.ElementTree as ET
+        from core.epub_generator import build_epub_from_pdf
+        from core.pdf_to_epub import extract_structured_pdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            pdf_path = tmp_path / "George Novack - Understanding History_ Essays (1980, Pathfinder Press (NY)) - libgen.li-part-2.pdf"
+
+            doc = pymupdf.open()
+            # Compact paperback geometry (356x567) with NO embedded metadata
+            p1 = doc.new_page(width=356, height=567)
+            p1.insert_text((170, 22), "6", fontsize=20)
+            p1.insert_text((105, 125), "Hybrid formations", fontname="hebo", fontsize=17)
+            p1.insert_text((90, 225), "FIRST SECTION IN LATIN AMERICA*", fontsize=11.5)
+            p1.insert_text((45, 260), "This essay examines uneven and combined development across history.", fontsize=11.5)
+            p1.insert_text((34, 465), "* These questions were addressed to the author on historical revolu-", fontsize=9.2)
+            p1.insert_text((34, 478), "tionary theory and politics.", fontsize=9.2)
+            p1.insert_text((170, 550), "203", fontsize=9.0)
+
+            p2 = doc.new_page(width=356, height=567)
+            p2.insert_text((34, 20), "204  UNDERSTANDING HISTORY", fontsize=9.0)
+            p2.insert_text((34, 45), "Top body line that must never be dropped on compact pages.", fontsize=11.5)
+            p2.insert_text((95, 115), "SECOND SECTION ON THEORY*", fontsize=11.5)
+            p2.insert_text((45, 150), "Another discussion appears here with a double-star note** as well.", fontsize=11.5)
+            p2.insert_text((34, 470), "*The second asterisk note has no space after the marker.", fontsize=9.2)
+            p2.insert_text((34, 495), "** A double-asterisk symbol footnote on the same page.", fontsize=9.2)
+
+            doc.set_metadata({"title": "", "author": ""})
+            doc.save(str(pdf_path))
+            doc.close()
+
+            data = extract_structured_pdf(str(pdf_path))
+            self.assertEqual(data["title"], "Hybrid formations")
+            self.assertEqual(data["author"], "George Novack")
+            self.assertEqual(data["chapters_count"], 1)
+            self.assertEqual(data["chapters"][0]["title"], "Hybrid formations")
+            self.assertNotIn("Final Chapter", data["chapters"][0]["title"])
+            self.assertEqual(data["total_footnotes"], 3)
+
+            body = data["chapters"][0]["html_body"]
+            self.assertIn("Top body line that must never be dropped on compact pages.", body)
+            self.assertIn("historical revolutionary theory and politics.", body)
+            self.assertIn('href="#note-1" id="ref-1" class="footnote-ref" epub:type="noteref" role="doc-noteref"><sup>*</sup></a>', body)
+            self.assertIn('href="#note-2" id="ref-2" class="footnote-ref" epub:type="noteref" role="doc-noteref"><sup>*</sup></a>', body)
+            self.assertIn('href="#note-3" id="ref-3" class="footnote-ref" epub:type="noteref" role="doc-noteref"><sup>**</sup></a>', body)
+
+            out_epub = tmp_path / "hybrid.epub"
+            build_epub_from_pdf(str(pdf_path), output_path=out_epub)
+            self.assertTrue(out_epub.is_file())
+            with zipfile.ZipFile(out_epub, "r") as zf:
+                for name in zf.namelist():
+                    if name.endswith(".xhtml"):
+                        ET.fromstring(zf.read(name))
+                chap1 = zf.read("EPUB/chap_01.xhtml").decode("utf-8")
+                self.assertIn('<h1 class="chapter-title">Hybrid formations</h1>', chap1)
+                self.assertNotIn("Final Chapter", chap1)
+
+    def test_cover_cascade_primary_image_and_generative_styles(self):
+        import io
+        from PIL import Image, ImageDraw
+        from fastapi.testclient import TestClient
+        from app import app
+        from core.cover_generator import COVER_H, COVER_W, GENERATIVE_STYLES, generate_cover_image
+        from core.pdf_to_epub import extract_structured_pdf
+
+        # 1. All generative styles produce valid deterministic 1200x1800 JPEGs
+        for style in GENERATIVE_STYLES:
+            b1 = generate_cover_image("Hybrid formations", "George Novack", "Pathfinder", style=style)
+            b2 = generate_cover_image("Hybrid formations", "George Novack", "Pathfinder", style=style)
+            self.assertEqual(b1, b2, f"Style {style} should be deterministic")
+            im = Image.open(io.BytesIO(b1))
+            self.assertEqual(im.size, (COVER_W, COVER_H))
+
+        # 2. Create a sample primary artwork image
+        art = Image.new("RGB", (900, 600), "#2E4057")
+        d = ImageDraw.Draw(art)
+        d.ellipse((250, 100, 650, 500), fill="#D9822B")
+        art_buf = io.BytesIO()
+        art.save(art_buf, format="JPEG")
+        art_bytes = art_buf.getvalue()
+
+        # Editorial framed cover (web article primary image)
+        framed = generate_cover_image("Sample Article", "Author Name", "Example", cover_image_bytes=art_bytes, is_full_cover=False)
+        self.assertEqual(Image.open(io.BytesIO(framed)).size, (COVER_W, COVER_H))
+
+        # Full-bleed cover
+        full = generate_cover_image("Sample Book", "Author Name", cover_image_bytes=art_bytes, is_full_cover=True)
+        self.assertEqual(Image.open(io.BytesIO(full)).size, (COVER_W, COVER_H))
+
+        # 3. PDF with real graphic cover on page 1 -> detected as has_cover_image=True
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "graphic_cover_book.pdf"
+            doc = pymupdf.open()
+            p1 = doc.new_page(width=400, height=600)
+            p1.insert_image(p1.rect, stream=art_bytes)
+            p2 = doc.new_page(width=400, height=600)
+            p2.insert_text((40, 100), "Chapter 1: Opening", fontsize=16)
+            p2.insert_text((40, 140), "Body paragraph content after the graphic cover page.", fontsize=11)
+            doc.set_metadata({"title": "Illustrated Book", "author": "Ada Lovelace"})
+            doc.save(str(pdf_path))
+            doc.close()
+
+            data = extract_structured_pdf(str(pdf_path))
+            self.assertTrue(data["has_cover_image"])
+            self.assertTrue(data["cover_is_full"])
+            self.assertIsNotNone(data["cover_image_bytes"])
+
+        # 4. Live cover preview & upload endpoints
+        client = TestClient(app)
+        up = client.post("/api/cover/upload", files={"file": ("cover.jpg", art_bytes, "image/jpeg")})
+        self.assertEqual(up.status_code, 200, up.text)
+        cover_id = up.json()["cover_id"]
+
+        prev = client.post(
+            "/api/cover/preview",
+            json={"title": "Preview Test", "author": "Tester", "cover_style": "bauhaus"},
+        )
+        self.assertEqual(prev.status_code, 200)
+        self.assertEqual(prev.headers["content-type"], "image/jpeg")
+        self.assertEqual(Image.open(io.BytesIO(prev.content)).size, (COVER_W, COVER_H))
+
+        prev_custom = client.post(
+            "/api/cover/preview",
+            json={"title": "Preview Test", "author": "Tester", "cover_id": cover_id, "cover_is_full": False},
+        )
+        self.assertEqual(prev_custom.status_code, 200)
+        self.assertEqual(Image.open(io.BytesIO(prev_custom.content)).size, (COVER_W, COVER_H))
+
 
 if __name__ == "__main__":
     unittest.main()

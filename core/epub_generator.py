@@ -5,8 +5,6 @@ Builds EPUB packages with editorial typographic stylesheets, dual navigation
 """
 
 from html import escape as html_escape
-import io
-import os
 import re
 import uuid
 from datetime import datetime
@@ -14,7 +12,12 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
 
 from ebooklib import epub
-from PIL import Image, ImageDraw, ImageFont
+
+from .cover_generator import (
+    VALID_COVER_STYLES,
+    generate_cover_image,
+    get_available_font,
+)
 
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -60,141 +63,6 @@ def clean_filename(title: str, author: Optional[str] = None, max_len: int = 100)
         full_name = "Article"
 
     return f"{full_name}.epub"
-
-
-def get_available_font(font_type: str = "serif", size: int = 40) -> ImageFont.ImageFont:
-    """
-    Locates an installed system TrueType font with a safe default fallback.
-    """
-    candidates = []
-    if font_type == "serif":
-        candidates = [
-            "/usr/share/fonts/noto/NotoSerif-Bold.ttf",
-            "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-        ]
-    elif font_type == "sans":
-        candidates = [
-            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-
-    for c in candidates:
-        if os.path.isfile(c):
-            try:
-                return ImageFont.truetype(c, size)
-            except Exception:
-                pass
-
-    try:
-        return ImageFont.load_default(size=size)
-    except Exception:
-        return ImageFont.load_default()
-
-
-def generate_cover_image(title: str, author: str, sitename: str = "") -> bytes:
-    """
-    Generates a classic, restrained 1200x1800 px (2:3 ratio) cover image for e-readers.
-    Warm ivory background (#FAF7F2), double hairline frame with corner ornaments,
-    tracked uppercase author header, centered serif title, and sober footer.
-    """
-    width, height = 1200, 1800
-    img = Image.new("RGB", (width, height), color="#FAF7F2")
-    draw = ImageDraw.Draw(img)
-
-    # Outer editorial border
-    outer_m = 50
-    draw.rectangle(
-        [(outer_m, outer_m), (width - outer_m, height - outer_m)],
-        outline="#2C2C2C",
-        width=4,
-    )
-
-    # Inner hairline frame
-    inner_m = 65
-    draw.rectangle(
-        [(inner_m, inner_m), (width - inner_m, height - inner_m)],
-        outline="#777777",
-        width=1,
-    )
-
-    # Corner ornaments
-    ornament_size = 14
-    for cx in (inner_m + 8, width - inner_m - 8 - ornament_size):
-        for cy in (inner_m + 8, height - inner_m - 8 - ornament_size):
-            draw.rectangle([(cx, cy), (cx + ornament_size, cy + ornament_size)], outline="#555555", width=1)
-
-    author_font = get_available_font("sans", size=34)
-    title_font = get_available_font("serif", size=68)
-    footer_font = get_available_font("sans", size=24)
-
-    # 1. Author header
-    author_clean = author.strip() if author else "UNKNOWN AUTHOR"
-    author_display = "  ".join(w.upper() for w in author_clean.split())
-    author_bbox = draw.textbbox((0, 0), author_display, font=author_font)
-    author_w = author_bbox[2] - author_bbox[0]
-    author_x = (width - author_w) // 2
-    author_y = 220
-    draw.text((author_x, author_y), author_display, fill="#2C2C2C", font=author_font)
-
-    # Subtle rule below author
-    line_author_y = author_y + 60
-    draw.line([(width // 2 - 80, line_author_y), (width // 2 + 80, line_author_y)], fill="#777777", width=1)
-
-    # 2. Centered title wrapped across lines
-    max_text_width = width - (inner_m * 2 + 140)
-    words = title.split()
-    lines = []
-    curr_line = []
-
-    for word in words:
-        test_line = " ".join(curr_line + [word])
-        bbox = draw.textbbox((0, 0), test_line, font=title_font)
-        if (bbox[2] - bbox[0]) <= max_text_width:
-            curr_line.append(word)
-        else:
-            if curr_line:
-                lines.append(" ".join(curr_line))
-            curr_line = [word]
-    if curr_line:
-        lines.append(" ".join(curr_line))
-
-    # Cap at 7 lines on cover
-    lines = lines[:7]
-    line_spacing = 28
-    line_heights = [
-        draw.textbbox((0, 0), line, font=title_font)[3] - draw.textbbox((0, 0), line, font=title_font)[1]
-        for line in lines
-    ] or [68]
-    total_title_height = sum(line_heights) + max(0, len(lines) - 1) * line_spacing
-
-    y_start = int((height * 0.46) - (total_title_height / 2))
-    for idx, line in enumerate(lines):
-        bbox = draw.textbbox((0, 0), line, font=title_font)
-        w = bbox[2] - bbox[0]
-        x = (width - w) // 2
-        draw.text((x, y_start), line, fill="#111111", font=title_font)
-        y_start += line_heights[idx] + line_spacing
-
-    # Ornamental divider under title
-    sep_y = y_start + 45
-    draw.line([(width // 2 - 140, sep_y), (width // 2 + 140, sep_y)], fill="#333333", width=2)
-    draw.line([(width // 2 - 80, sep_y + 6), (width // 2 + 80, sep_y + 6)], fill="#777777", width=1)
-
-    # 3. Footer caption
-    footer_text = sitename.upper() if sitename else "KINDLE TOOLBOX • DIGITAL EDITION"
-    footer_display = "  ".join(footer_text.split())
-    footer_bbox = draw.textbbox((0, 0), footer_display, font=footer_font)
-    footer_w = footer_bbox[2] - footer_bbox[0]
-    draw.text(((width - footer_w) // 2, height - outer_m - 90), footer_display, fill="#555555", font=footer_font)
-
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=92, optimize=True)
-    return buf.getvalue()
 
 
 def build_epub_css(paragraph_style: str = "book") -> str:
@@ -692,10 +560,14 @@ def create_epub_book(
     paragraph_style: str = "book",
     generate_cover: bool = True,
     output_path: Optional[Union[str, Path]] = None,
+    cover_style: str = "auto",
+    cover_image_bytes: Optional[bytes] = None,
+    cover_is_full: bool = False,
 ) -> Dict[str, Any]:
     """
     Creates a single-article EPUB3 file with complete metadata, E-Ink CSS,
-    embedded local images, and generated cover artwork.
+    embedded local images, and generated cover artwork (primary image if available,
+    otherwise deterministic generative editorial cover).
     Returns generated file details (filename, filepath, filesize).
     """
     title = (article_data.get("title") or "Web Article").strip()
@@ -706,6 +578,13 @@ def create_epub_book(
     lang = (article_data.get("language") or "en").strip() or "en"
     body_html = article_data.get("html_body") or "<p></p>"
     images = article_data.get("images", [])
+
+    # Prefer explicit user cover image, else extracted primary article image (when style == 'auto')
+    effective_cover_bytes = cover_image_bytes
+    effective_is_full = cover_is_full
+    if effective_cover_bytes is None and (cover_style or "auto") == "auto":
+        effective_cover_bytes = article_data.get("cover_image_bytes")
+        effective_is_full = bool(article_data.get("cover_is_full", False))
 
     book = epub.EpubBook()
 
@@ -724,14 +603,6 @@ def create_epub_book(
         f"Converted for E-Ink/Kindle reading from {url}" if url else "Converted for E-Ink/Kindle reading",
     )
 
-    # Cover image
-    if generate_cover:
-        try:
-            cover_bytes = generate_cover_image(title, author, sitename)
-            book.set_cover("cover.jpg", cover_bytes)
-        except Exception:
-            pass
-
     # Stylesheet
     css_content = build_epub_css(paragraph_style=paragraph_style)
     css_item = epub.EpubItem(
@@ -741,6 +612,41 @@ def create_epub_book(
         content=css_content.encode("utf-8"),
     )
     book.add_item(css_item)
+
+    # Cover image + clean full-bleed cover.xhtml
+    cover_item = None
+    if generate_cover:
+        try:
+            cover_bytes = generate_cover_image(
+                title=title,
+                author=author,
+                sitename=sitename,
+                cover_image_bytes=effective_cover_bytes,
+                is_full_cover=effective_is_full,
+                style=cover_style,
+            )
+            book.set_cover("cover.jpg", cover_bytes, create_page=False)
+            safe_lang = _esc(lang)
+            cover_doc = f"""<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{safe_lang}" lang="{safe_lang}">
+<head>
+  <meta charset="utf-8" />
+  <title>Cover</title>
+  <link rel="stylesheet" type="text/css" href="style/epub.css" />
+</head>
+<body class="no-margin">
+  <div class="cover-page">
+    <img alt="Cover" src="cover.jpg" />
+  </div>
+</body>
+</html>"""
+            cover_item = epub.EpubHtml(title="Cover", file_name="cover.xhtml", lang=lang)
+            cover_item.content = cover_doc.encode("utf-8")
+            cover_item.add_item(css_item)
+            book.add_item(cover_item)
+        except Exception:
+            pass
 
     # Embedded image assets
     for img in images:
@@ -773,12 +679,16 @@ def create_epub_book(
     book.add_item(chapter)
 
     # Table of contents & dual navigation
-    book.toc = (epub.Link("chap_01.xhtml", title, "chap_01"),)
+    toc_entries = []
+    if cover_item:
+        toc_entries.append(epub.Link("cover.xhtml", "Cover", "cover_page"))
+    toc_entries.append(epub.Link("chap_01.xhtml", title, "chap_01"))
+    book.toc = tuple(toc_entries)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
 
     # Reading spine
-    book.spine = ["nav", chapter]
+    book.spine = (["nav", cover_item, chapter] if cover_item else ["nav", chapter])
 
     if output_path is not None:
         out_path = Path(output_path)
@@ -813,6 +723,9 @@ def create_multi_chapter_epub(
     paragraph_style: str = "book",
     generate_cover: bool = True,
     output_path: Optional[Union[str, Path]] = None,
+    cover_style: str = "auto",
+    cover_image_bytes: Optional[bytes] = None,
+    cover_is_full: bool = False,
 ) -> Dict[str, Any]:
     """
     Creates a multi-chapter reflowable EPUB3 book from structured PDF content.
@@ -825,6 +738,12 @@ def create_multi_chapter_epub(
     sitename = (book_data.get("sitename") or "Kindle Toolbox").strip()
     lang = (book_data.get("language") or "en").strip() or "en"
     images = book_data.get("images", [])
+
+    effective_cover_bytes = cover_image_bytes
+    effective_is_full = cover_is_full
+    if effective_cover_bytes is None and (cover_style or "auto") == "auto":
+        effective_cover_bytes = book_data.get("cover_image_bytes")
+        effective_is_full = bool(book_data.get("cover_is_full", False))
 
     safe_title = _esc(title)
     safe_author = _esc(author)
@@ -854,7 +773,14 @@ def create_multi_chapter_epub(
     cover_item = None
     if generate_cover:
         try:
-            cover_bytes = generate_cover_image(title, author, sitename)
+            cover_bytes = generate_cover_image(
+                title=title,
+                author=author,
+                sitename=sitename,
+                cover_image_bytes=effective_cover_bytes,
+                is_full_cover=effective_is_full,
+                style=cover_style,
+            )
             book.set_cover("cover.jpg", cover_bytes, create_page=False)
 
             cover_doc = f"""<?xml version="1.0" encoding="utf-8"?>
@@ -1049,6 +975,9 @@ def build_epub_from_url(
     paragraph_style: str = "book",
     generate_cover: bool = True,
     output_path: Optional[Union[str, Path]] = None,
+    cover_style: str = "auto",
+    cover_image_bytes: Optional[bytes] = None,
+    cover_is_full: bool = False,
 ) -> Dict[str, Any]:
     """Extracts a web article and compiles it into a single-article EPUB3 book."""
     from .scraper import extract_clean_article
@@ -1064,11 +993,15 @@ def build_epub_from_url(
         article_data["sitename"] = sitename.strip()
 
     style = paragraph_style if paragraph_style in ("book", "article") else "book"
+    c_style = cover_style if cover_style in VALID_COVER_STYLES else "auto"
     return create_epub_book(
         article_data=article_data,
         paragraph_style=style,
         generate_cover=bool(generate_cover),
         output_path=output_path,
+        cover_style=c_style,
+        cover_image_bytes=cover_image_bytes,
+        cover_is_full=cover_is_full,
     )
 
 
@@ -1094,6 +1027,7 @@ def analyze_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, Any]:
         "dominant_cols": structured["dominant_cols"],
         "chapters_count": structured["chapters_count"],
         "total_footnotes": structured["total_footnotes"],
+        "has_cover_image": bool(structured.get("has_cover_image", False)),
         "chapters": chapters_summary,
     }
 
@@ -1106,21 +1040,32 @@ def build_epub_from_pdf(
     paragraph_style: str = "book",
     generate_cover: bool = True,
     output_path: Optional[Union[str, Path]] = None,
+    cover_style: str = "auto",
+    cover_image_bytes: Optional[bytes] = None,
+    cover_is_full: bool = False,
 ) -> Dict[str, Any]:
     """Analyzes a PDF document and compiles it into a multi-chapter reflowable EPUB3 book."""
     from .pdf_to_epub import extract_structured_pdf
 
     pdf_data = extract_structured_pdf(str(pdf_path), col_mode=col_mode)
+    old_title = pdf_data["title"]
     if title and title.strip():
-        pdf_data["title"] = title.strip()
+        new_title = title.strip()
+        pdf_data["title"] = new_title
+        if len(pdf_data["chapters"]) == 1 and pdf_data["chapters"][0]["title"] == old_title:
+            pdf_data["chapters"][0]["title"] = new_title
     if author and author.strip():
         pdf_data["author"] = author.strip()
 
     style = paragraph_style if paragraph_style in ("book", "article") else "book"
+    c_style = cover_style if cover_style in VALID_COVER_STYLES else "auto"
     return create_multi_chapter_epub(
         book_data=pdf_data,
         chapters=pdf_data["chapters"],
         paragraph_style=style,
         generate_cover=bool(generate_cover),
         output_path=output_path,
+        cover_style=c_style,
+        cover_image_bytes=cover_image_bytes,
+        cover_is_full=cover_is_full,
     )

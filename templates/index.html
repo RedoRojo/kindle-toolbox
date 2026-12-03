@@ -177,8 +177,38 @@
           <div class="options-row single">
             <label class="checkbox-label" for="generateCover">
               <input type="checkbox" id="generateCover" name="generate_cover" checked>
-              <span>Generate minimalist cover artwork for your Kindle library</span>
+              <span>Include cover artwork in the EPUB</span>
             </label>
+          </div>
+
+          <div class="cover-config-row" id="webCoverConfig">
+            <div class="cover-preview-frame">
+              <img id="webCoverPreviewImg" alt="EPUB cover preview" class="cover-preview-img">
+            </div>
+            <div class="cover-controls">
+              <div class="form-group">
+                <label for="webCoverStyle">Cover Style</label>
+                <select id="webCoverStyle" name="web_cover_style" class="form-input">
+                  <option value="auto" selected>Auto (Primary Image or Generative)</option>
+                  <option value="bauhaus">Bauhaus Geometry</option>
+                  <option value="topo">Topographic Waves</option>
+                  <option value="swiss">Swiss Grid</option>
+                  <option value="monogram">Editorial Monogram</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="webCoverFile">Custom Cover Image (optional)</label>
+                <div class="select-with-btn">
+                  <input type="file" id="webCoverFile" name="web_cover_file" class="form-input" accept="image/*">
+                  <button type="button" id="btnClearWebCover" class="btn btn-outline btn-sm hidden" title="Clear custom cover">Clear</button>
+                </div>
+              </div>
+              <label class="checkbox-label hidden" id="webCoverFullWrap" for="webCoverFull">
+                <input type="checkbox" id="webCoverFull" name="web_cover_full">
+                <span>Full-bleed image (hide editorial title frame)</span>
+              </label>
+              <p class="cover-source-hint" id="webCoverHint">Uses the article's primary image when available, otherwise deterministic editorial art.</p>
+            </div>
           </div>
         </fieldset>
 
@@ -328,8 +358,38 @@
           <div class="options-row single">
             <label class="checkbox-label" for="pdfGenerateCover">
               <input type="checkbox" id="pdfGenerateCover" name="pdf_generate_cover" checked>
-              <span>Generate minimalist cover artwork for your Kindle library</span>
+              <span>Include cover artwork in the EPUB</span>
             </label>
+          </div>
+
+          <div class="cover-config-row" id="pdfCoverConfig">
+            <div class="cover-preview-frame">
+              <img id="pdfCoverPreviewImg" alt="EPUB cover preview" class="cover-preview-img">
+            </div>
+            <div class="cover-controls">
+              <div class="form-group">
+                <label for="pdfCoverStyle">Cover Style</label>
+                <select id="pdfCoverStyle" name="pdf_cover_style" class="form-input">
+                  <option value="auto" selected>Auto (PDF Cover or Generative)</option>
+                  <option value="bauhaus">Bauhaus Geometry</option>
+                  <option value="topo">Topographic Waves</option>
+                  <option value="swiss">Swiss Grid</option>
+                  <option value="monogram">Editorial Monogram</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="pdfCoverFile">Custom Cover Image (optional)</label>
+                <div class="select-with-btn">
+                  <input type="file" id="pdfCoverFile" name="pdf_cover_file" class="form-input" accept="image/*">
+                  <button type="button" id="btnClearPdfCover" class="btn btn-outline btn-sm hidden" title="Clear custom cover">Clear</button>
+                </div>
+              </div>
+              <label class="checkbox-label hidden" id="pdfCoverFullWrap" for="pdfCoverFull">
+                <input type="checkbox" id="pdfCoverFull" name="pdf_cover_full">
+                <span>Full-bleed image (hide editorial title frame)</span>
+              </label>
+              <p class="cover-source-hint" id="pdfCoverHint">Uses the PDF's graphic cover page if detected, otherwise deterministic editorial art.</p>
+            </div>
           </div>
         </fieldset>
 

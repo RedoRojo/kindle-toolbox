@@ -7,9 +7,17 @@
 let currentExtractId = null;
 let currentSourceUrl = "";
 let currentHtmlBody = "";
+let webCustomCoverId = null;
+let webHasPrimaryCover = false;
+let webPreviewObjectUrl = null;
+let webPreviewTimer = null;
 
 // PDF analysis state
 let currentPdfId = null;
+let pdfCustomCoverId = null;
+let pdfHasPrimaryCover = false;
+let pdfPreviewObjectUrl = null;
+let pdfPreviewTimer = null;
 
 const SAFE_HTML_TAGS = new Set([
   "article", "section", "div", "p", "br", "hr",
@@ -156,6 +164,152 @@ function switchTab(tabId) {
 }
 
 // ==========================================
+// LIVE COVER PREVIEW & CUSTOM COVER UPLOAD
+// ==========================================
+
+function updateCoverHint(mode) {
+  if (mode === "web") {
+    const hint = document.getElementById("webCoverHint");
+    const style = document.getElementById("webCoverStyle").value;
+    if (webCustomCoverId) {
+      hint.textContent = "Using your uploaded custom cover image.";
+    } else if (style === "auto" && webHasPrimaryCover) {
+      hint.textContent = "Primary article image detected — composed in editorial cover layout.";
+    } else if (style === "auto") {
+      hint.textContent = "No primary image found — using deterministic editorial cover art.";
+    } else {
+      hint.textContent = "Using deterministic editorial artwork (zero AI, E-Ink optimized).";
+    }
+  } else {
+    const hint = document.getElementById("pdfCoverHint");
+    const style = document.getElementById("pdfCoverStyle").value;
+    if (pdfCustomCoverId) {
+      hint.textContent = "Using your uploaded custom cover image.";
+    } else if (style === "auto" && pdfHasPrimaryCover) {
+      hint.textContent = "Graphic cover page detected on PDF page 1 — preserved as EPUB cover.";
+    } else if (style === "auto") {
+      hint.textContent = "No graphic cover page in PDF — using deterministic editorial cover art.";
+    } else {
+      hint.textContent = "Using deterministic editorial artwork (zero AI, E-Ink optimized).";
+    }
+  }
+}
+
+async function refreshCoverPreview(mode) {
+  updateCoverHint(mode);
+
+  const isWeb = mode === "web";
+  const enabled = document.getElementById(isWeb ? "generateCover" : "pdfGenerateCover").checked;
+  const configEl = document.getElementById(isWeb ? "webCoverConfig" : "pdfCoverConfig");
+  configEl.classList.toggle("hidden", !enabled);
+  if (!enabled) return;
+
+  const payload = isWeb
+    ? {
+        title: document.getElementById("metaTitle").value.trim() || "Web Article",
+        author: document.getElementById("metaAuthor").value.trim(),
+        sitename: document.getElementById("metaSitename").value.trim(),
+        cover_style: document.getElementById("webCoverStyle").value,
+        extract_id: currentExtractId,
+        cover_id: webCustomCoverId,
+        cover_is_full: document.getElementById("webCoverFull").checked,
+      }
+    : {
+        title: document.getElementById("pdfMetaTitle").value.trim() || "Digital Book",
+        author: document.getElementById("pdfMetaAuthor").value.trim(),
+        sitename: "Kindle Toolbox",
+        cover_style: document.getElementById("pdfCoverStyle").value,
+        pdf_id: currentPdfId,
+        cover_id: pdfCustomCoverId,
+        cover_is_full: document.getElementById("pdfCoverFull").checked,
+      };
+
+  try {
+    const res = await fetch("/api/cover/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const imgEl = document.getElementById(isWeb ? "webCoverPreviewImg" : "pdfCoverPreviewImg");
+
+    if (isWeb) {
+      if (webPreviewObjectUrl) URL.revokeObjectURL(webPreviewObjectUrl);
+      webPreviewObjectUrl = url;
+    } else {
+      if (pdfPreviewObjectUrl) URL.revokeObjectURL(pdfPreviewObjectUrl);
+      pdfPreviewObjectUrl = url;
+    }
+    imgEl.src = url;
+  } catch (err) {
+    console.warn("Unable to render cover preview:", err);
+  }
+}
+
+function scheduleCoverPreview(mode) {
+  if (mode === "web") {
+    clearTimeout(webPreviewTimer);
+    webPreviewTimer = setTimeout(() => refreshCoverPreview("web"), 250);
+  } else {
+    clearTimeout(pdfPreviewTimer);
+    pdfPreviewTimer = setTimeout(() => refreshCoverPreview("pdf"), 250);
+  }
+}
+
+async function handleCoverUpload(mode) {
+  const isWeb = mode === "web";
+  const fileInput = document.getElementById(isWeb ? "webCoverFile" : "pdfCoverFile");
+  const file = fileInput.files[0];
+  if (!file) return;
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  try {
+    const res = await fetch("/api/cover/upload", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "Invalid cover image");
+    }
+    if (isWeb) {
+      webCustomCoverId = data.cover_id;
+      document.getElementById("btnClearWebCover").classList.remove("hidden");
+      document.getElementById("webCoverFullWrap").classList.remove("hidden");
+    } else {
+      pdfCustomCoverId = data.cover_id;
+      document.getElementById("btnClearPdfCover").classList.remove("hidden");
+      document.getElementById("pdfCoverFullWrap").classList.remove("hidden");
+    }
+    refreshCoverPreview(mode);
+  } catch (err) {
+    setStatusBox(isWeb ? "webGenerateStatusMessage" : "pdfGenerateStatusMessage", err.message, true);
+    fileInput.value = "";
+  }
+}
+
+function clearCustomCover(mode) {
+  if (mode === "web") {
+    webCustomCoverId = null;
+    document.getElementById("webCoverFile").value = "";
+    document.getElementById("btnClearWebCover").classList.add("hidden");
+    document.getElementById("webCoverFullWrap").classList.add("hidden");
+    document.getElementById("webCoverFull").checked = false;
+  } else {
+    pdfCustomCoverId = null;
+    document.getElementById("pdfCoverFile").value = "";
+    document.getElementById("btnClearPdfCover").classList.add("hidden");
+    document.getElementById("pdfCoverFullWrap").classList.add("hidden");
+    document.getElementById("pdfCoverFull").checked = false;
+  }
+  refreshCoverPreview(mode);
+}
+
+// ==========================================
 // SECTION 1: WEB ARTICLE TO EPUB
 // ==========================================
 
@@ -199,6 +353,7 @@ async function handleExtract(event) {
     currentExtractId = data.extract_id;
     currentSourceUrl = data.url;
     currentHtmlBody = data.html_body;
+    webHasPrimaryCover = Boolean(data.has_cover_image);
 
     document.getElementById("metaTitle").value = data.title || "";
     document.getElementById("metaAuthor").value = data.author || "";
@@ -210,6 +365,7 @@ async function handleExtract(event) {
     safeRenderHtmlPreview(document.getElementById("einkContent"), data.html_body);
 
     previewCard.classList.remove("hidden");
+    refreshCoverPreview("web");
     previewCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     setStatusBox("statusMessage", err.message || "Unable to connect to the server", true);
@@ -258,6 +414,9 @@ async function handleGenerate() {
       html_body: currentHtmlBody,
       paragraph_style: paragraphStyle,
       generate_cover: generateCover,
+      cover_style: document.getElementById("webCoverStyle").value,
+      cover_id: webCustomCoverId,
+      cover_is_full: document.getElementById("webCoverFull").checked,
     };
 
     const res = await fetch("/api/generate", {
@@ -391,6 +550,7 @@ async function handleAnalyzePdf(event) {
     }
 
     currentPdfId = data.pdf_id;
+    pdfHasPrimaryCover = Boolean(data.has_cover_image);
 
     document.getElementById("pdfPagesBadge").textContent = `${data.total_pages} pages`;
     document.getElementById("pdfColsBadge").textContent = data.detected_col_mode;
@@ -431,6 +591,7 @@ async function handleAnalyzePdf(event) {
     });
 
     previewCard.classList.remove("hidden");
+    refreshCoverPreview("pdf");
     previewCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     setStatusBox("pdfStatusMessage", err.message || "Unable to process PDF file.", true);
@@ -481,6 +642,9 @@ async function handleConvertPdf() {
         author: author,
         paragraph_style: paragraphStyle,
         generate_cover: generateCover,
+        cover_style: document.getElementById("pdfCoverStyle").value,
+        cover_id: pdfCustomCoverId,
+        cover_is_full: document.getElementById("pdfCoverFull").checked,
       }),
     });
 
@@ -521,11 +685,29 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("extractForm").addEventListener("submit", handleExtract);
   document.getElementById("btnGenerate").addEventListener("click", handleGenerate);
 
+  document.getElementById("generateCover").addEventListener("change", () => refreshCoverPreview("web"));
+  document.getElementById("webCoverStyle").addEventListener("change", () => refreshCoverPreview("web"));
+  document.getElementById("webCoverFull").addEventListener("change", () => refreshCoverPreview("web"));
+  document.getElementById("webCoverFile").addEventListener("change", () => handleCoverUpload("web"));
+  document.getElementById("btnClearWebCover").addEventListener("click", () => clearCustomCover("web"));
+  ["metaTitle", "metaAuthor", "metaSitename"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => scheduleCoverPreview("web"));
+  });
+
   document.getElementById("pdfForm").addEventListener("submit", handleAnalyzePdf);
   document.getElementById("localPdfSelect").addEventListener("change", onLocalPdfChange);
   document.getElementById("pdfFileInput").addEventListener("change", onPdfFileSelected);
   document.getElementById("btnRefreshPdfs").addEventListener("click", fetchLocalPdfs);
   document.getElementById("btnGeneratePdf").addEventListener("click", handleConvertPdf);
+
+  document.getElementById("pdfGenerateCover").addEventListener("change", () => refreshCoverPreview("pdf"));
+  document.getElementById("pdfCoverStyle").addEventListener("change", () => refreshCoverPreview("pdf"));
+  document.getElementById("pdfCoverFull").addEventListener("change", () => refreshCoverPreview("pdf"));
+  document.getElementById("pdfCoverFile").addEventListener("change", () => handleCoverUpload("pdf"));
+  document.getElementById("btnClearPdfCover").addEventListener("click", () => clearCustomCover("pdf"));
+  ["pdfMetaTitle", "pdfMetaAuthor"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", () => scheduleCoverPreview("pdf"));
+  });
 
   fetchLocalPdfs();
 });
