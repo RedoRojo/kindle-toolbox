@@ -3,445 +3,510 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kindle Toolbox | Web Articles &amp; PDFs to E-Ink EPUB</title>
-  <link rel="stylesheet" href="/static/css/style.css">
+  <meta name="theme-color" content="#f8fafc">
+  <title>Kindle Toolbox — Web Articles &amp; PDFs to E-Ink EPUB</title>
+  <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
 </head>
 <body>
+  <a href="#mainWorkspace" class="skip-link">Skip to main content</a>
 
-  <!-- Navigation Header -->
-  <header class="top-nav">
-    <div class="nav-container">
-      <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+  <div class="container">
+    <!-- Header (aligned with PDF Toolbox) -->
+    <header class="header">
+      <div class="header-top">
+        <div class="header-title-group">
+          <h1 class="title">Kindle Toolbox</h1>
+          <span class="badge-tag">Reflowable EPUB3</span>
+        </div>
+        <a href="http://127.0.0.1:7777" class="hub-link">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            <polyline points="9 22 9 12 15 12 15 22"></polyline>
           </svg>
-        </div>
-        <div class="brand-info">
-          <span class="brand-name">Kindle Toolbox</span>
-          <span class="brand-tag">E-Ink Reflowable EPUB</span>
-        </div>
+          <span>Tools Hub</span>
+        </a>
       </div>
-      <a href="http://127.0.0.1:7777" class="hub-link" title="Back to Tools Hub">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-          <polyline points="9 22 9 12 15 12 15 22"></polyline>
-        </svg>
-        Tools Hub
-      </a>
-    </div>
-  </header>
+      <p class="subtitle">Convert web articles and complex PDFs into clean, structured EPUB3 books tuned for E-Ink displays.</p>
+    </header>
 
-  <!-- Main Content -->
-  <main class="main-content">
+    <!-- Main Workspace Card -->
+    <main id="mainWorkspace" class="card" tabindex="-1">
+      <!-- Segmented Tabs (following Modern Web Guidance tabs pattern) -->
+      <div class="tabs" role="tablist" aria-label="Conversion mode">
+        <button
+          type="button"
+          class="tab-btn"
+          id="tabBtnWeb"
+          data-tab="web"
+          role="tab"
+          aria-selected="true"
+          tabindex="0"
+        >
+          <svg class="tab-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+          <span>Web Article to EPUB</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          id="tabBtnPdf"
+          data-tab="pdf"
+          role="tab"
+          aria-selected="false"
+          tabindex="-1"
+        >
+          <svg class="tab-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+          </svg>
+          <span>PDF to EPUB (E-Ink)</span>
+        </button>
+      </div>
 
-    <!-- Mode Switcher Tabs -->
-    <div class="tabs-container" role="tablist" aria-label="Conversion mode">
-      <button
-        type="button"
-        class="tab-btn active"
-        id="tabBtnWeb"
-        role="tab"
-        aria-selected="true"
-        aria-controls="panelWeb"
-      >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"></circle>
-          <line x1="2" y1="12" x2="22" y2="12"></line>
-          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-        </svg>
-        Web Article to EPUB
-      </button>
-      <button
-        type="button"
-        class="tab-btn"
-        id="tabBtnPdf"
-        role="tab"
-        aria-selected="false"
-        aria-controls="panelPdf"
-      >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
-          <line x1="16" y1="13" x2="8" y2="13"></line>
-          <line x1="16" y1="17" x2="8" y2="17"></line>
-        </svg>
-        PDF to EPUB (E-Ink)
-      </button>
-    </div>
+      <!-- ============================================== -->
+      <!-- PANEL 1: WEB ARTICLE TO EPUB                   -->
+      <!-- ============================================== -->
+      <section id="panelWeb" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnWeb">
+        <div class="panel-inner">
+          <h2 class="visually-hidden">Convert Web Article to EPUB</h2>
+          <p class="panel-intro">
+            Extract clean article prose without ads or sidebars, ready for Kindle Paperwhite, Oasis, Scribe, and Kobo readers.
+          </p>
 
-    <!-- ============================================== -->
-    <!-- PANEL 1: WEB ARTICLE TO EPUB                   -->
-    <!-- ============================================== -->
-    <div id="panelWeb" class="tab-pane active" role="tabpanel" aria-labelledby="tabBtnWeb">
-      <section class="card extract-card">
-        <div class="section-header">
-          <h1 id="webFormHeading">Convert Web Article to EPUB</h1>
-          <p class="section-desc">Extracts clean article text without ads or visual clutter, typographically formatted for E-Ink displays (Kindle Paperwhite, Oasis, Scribe, Kobo).</p>
-        </div>
-
-        <form id="extractForm" aria-labelledby="webFormHeading">
-          <div class="input-group">
-            <div class="url-input-wrapper">
-              <svg class="input-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
-              </svg>
-              <label for="articleUrl" class="visually-hidden">Article URL</label>
-              <input
-                type="url"
-                id="articleUrl"
-                name="url"
-                placeholder="https://example.com/interesting-article"
-                required
-                autocomplete="url"
-                autocorrect="off"
-                autocapitalize="none"
-                spellcheck="false"
-                inputmode="url"
-                enterkeyhint="go"
-              >
-            </div>
-            <button type="submit" id="btnExtract" class="btn btn-primary">
-              <span class="btn-text">Extract Article</span>
-              <span class="spinner hidden" id="extractSpinner" aria-hidden="true"></span>
-            </button>
-          </div>
-
-          <div class="extract-options">
-            <label class="checkbox-label" for="includeImages">
-              <input type="checkbox" id="includeImages" name="include_images" checked>
-              <span>Download and embed article images in the EPUB</span>
-            </label>
-          </div>
-        </form>
-
-        <div id="statusMessage" class="status-box hidden" role="status" aria-live="polite"></div>
-      </section>
-
-      <!-- Web Preview & Metadata Editor -->
-      <section id="previewCard" class="card preview-card hidden">
-        <div class="preview-header">
-          <h2>Metadata &amp; Reader Options</h2>
-          <span class="badge" id="imagesBadge">0 images</span>
-        </div>
-
-        <div class="metadata-grid">
-          <div class="form-group full-width">
-            <label for="metaTitle">Book / Article Title</label>
-            <input type="text" id="metaTitle" name="title" class="form-input">
-          </div>
-
-          <div class="form-group">
-            <label for="metaAuthor">Author</label>
-            <input type="text" id="metaAuthor" name="author" class="form-input">
-          </div>
-
-          <div class="form-group">
-            <label for="metaDate">Publication Date</label>
-            <input type="text" id="metaDate" name="date" class="form-input" placeholder="YYYY-MM-DD">
-          </div>
-
-          <div class="form-group full-width">
-            <label for="metaSitename">Publication / Website</label>
-            <input type="text" id="metaSitename" name="sitename" class="form-input">
-          </div>
-        </div>
-
-        <!-- E-Ink Typography Options -->
-        <fieldset class="options-box">
-          <legend class="options-title">E-Ink Reading Configuration</legend>
-
-          <div class="options-row">
-            <div class="option-col">
-              <label class="radio-label">
-                <input type="radio" name="paragraphStyle" value="book" checked>
-                <div>
-                  <strong>Book Style (Recommended)</strong>
-                  <p>First-line indentation (1.5em) with continuous editorial paragraph flow.</p>
-                </div>
-              </label>
-            </div>
-            <div class="option-col">
-              <label class="radio-label">
-                <input type="radio" name="paragraphStyle" value="article">
-                <div>
-                  <strong>Article Style</strong>
-                  <p>No indentation with vertical spacing between paragraphs.</p>
-                </div>
-              </label>
-            </div>
-          </div>
-
-          <div class="options-row single">
-            <label class="checkbox-label" for="generateCover">
-              <input type="checkbox" id="generateCover" name="generate_cover" checked>
-              <span>Include cover artwork in the EPUB</span>
-            </label>
-          </div>
-
-          <div class="cover-config-row" id="webCoverConfig">
-            <div class="cover-preview-frame">
-              <img id="webCoverPreviewImg" alt="EPUB cover preview" class="cover-preview-img">
-            </div>
-            <div class="cover-controls">
-              <div class="form-group">
-                <label for="webCoverStyle">Cover Style</label>
-                <select id="webCoverStyle" name="web_cover_style" class="form-input">
-                  <option value="auto" selected>Auto (Primary Image or Generative)</option>
-                  <option value="bauhaus">Bauhaus Geometry</option>
-                  <option value="topo">Topographic Waves</option>
-                  <option value="swiss">Swiss Grid</option>
-                  <option value="constructivist">Constructivist Poster</option>
-                  <option value="halftone">Optical Halftone</option>
-                  <option value="orbits">Astronomical Orbits</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="webCoverFile">Custom Cover Image (optional)</label>
-                <div class="select-with-btn">
-                  <input type="file" id="webCoverFile" name="web_cover_file" class="form-input" accept="image/*">
-                  <button type="button" id="btnClearWebCover" class="btn btn-outline btn-sm hidden" title="Clear custom cover">Clear</button>
-                </div>
-              </div>
-              <label class="checkbox-label hidden" id="webCoverFullWrap" for="webCoverFull">
-                <input type="checkbox" id="webCoverFull" name="web_cover_full">
-                <span>Full-bleed image (hide editorial title frame)</span>
-              </label>
-              <p class="cover-source-hint" id="webCoverHint">Uses the article's primary image when available, otherwise deterministic editorial art.</p>
-            </div>
-          </div>
-        </fieldset>
-
-        <!-- Content Preview Accordion -->
-        <details class="preview-accordion">
-          <summary class="accordion-summary">
-            <span>Preview extracted content</span>
-            <span class="accordion-hint">Click to expand</span>
-          </summary>
-          <div class="eink-preview-container">
-            <div class="eink-screen">
-              <div id="einkContent" class="eink-body"></div>
-            </div>
-          </div>
-        </details>
-
-        <!-- Generate Action -->
-        <div class="actions-bar">
-          <button type="button" id="btnGenerate" class="btn btn-success">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span class="btn-text">Generate &amp; Download EPUB</span>
-            <span class="spinner hidden" id="generateSpinner" aria-hidden="true"></span>
-          </button>
-        </div>
-
-        <div id="webGenerateStatusMessage" class="status-box hidden" role="status" aria-live="polite"></div>
-
-        <!-- Download Result -->
-        <div id="downloadResult" class="download-result hidden" role="status" aria-live="polite">
-          <div class="download-icon" aria-hidden="true">✓</div>
-          <div class="download-info">
-            <h4 id="downloadFileName">article.epub</h4>
-            <span id="downloadFileSize" class="file-size">0 KB</span>
-          </div>
-          <a id="downloadBtnLink" href="#" class="btn btn-outline" download>
-            Download again
-          </a>
-        </div>
-      </section>
-    </div>
-
-    <!-- ============================================== -->
-    <!-- PANEL 2: PDF TO EPUB (E-INK)                   -->
-    <!-- ============================================== -->
-    <div id="panelPdf" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnPdf" hidden>
-      <section class="card extract-card">
-        <div class="section-header">
-          <h1 id="pdfFormHeading">PDF to Reflowable EPUB Converter</h1>
-          <p class="section-desc">Built for complex PDFs: seamless multi-column reading order, automatic word de-hyphenation, linked popup footnotes, and smart chapter segmentation.</p>
-        </div>
-
-        <form id="pdfForm" aria-labelledby="pdfFormHeading">
-          <div class="pdf-source-box">
+          <form id="extractForm">
             <div class="form-group">
-              <label for="localPdfSelect">PDFs detected locally (project folder &amp; Downloads):</label>
-              <div class="select-with-btn">
-                <select id="localPdfSelect" name="local_path" class="form-input">
-                  <option value="">-- Select a local file --</option>
-                </select>
-                <button type="button" id="btnRefreshPdfs" class="btn btn-outline btn-sm" title="Refresh local PDF list" aria-label="Refresh local PDF list">
-                  ↻
+              <label class="form-label" for="articleUrl">Article URL</label>
+              <div class="url-row">
+                <input
+                  type="url"
+                  id="articleUrl"
+                  name="url"
+                  class="input-text"
+                  placeholder="https://example.com/article…"
+                  required
+                  autocomplete="url"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  inputmode="url"
+                  enterkeyhint="go"
+                >
+                <button type="submit" id="btnExtract" class="btn-primary">
+                  <span class="btn-text">Extract Article</span>
+                  <span class="spinner" id="extractSpinner" aria-hidden="true" hidden></span>
                 </button>
               </div>
             </div>
 
-            <div class="divider-text">or upload a PDF file from your computer:</div>
-
             <div class="form-group">
-              <label for="pdfFileInput" class="visually-hidden">Upload PDF file</label>
-              <input type="file" id="pdfFileInput" name="file" class="form-input" accept=".pdf">
+              <div class="checkbox-row">
+                <input type="checkbox" id="includeImages" name="include_images" checked>
+                <label for="includeImages">Download and embed article images in the EPUB</label>
+              </div>
             </div>
-          </div>
+          </form>
 
-          <div class="pdf-options-row">
-            <div class="form-group">
-              <label for="pdfColMode">Column Layout:</label>
-              <select id="pdfColMode" name="col_mode" class="form-input">
-                <option value="auto" selected>Auto-detect (Recommended)</option>
-                <option value="2">Force 2 Columns (Double-column books/papers)</option>
-                <option value="1">Force 1 Column (Standard single-column layout)</option>
-              </select>
+          <div id="statusMessage" class="status-box" role="alert" hidden></div>
+
+          <!-- Web Preview & Metadata Editor -->
+          <div id="previewCard" class="results-section" hidden>
+            <div class="section-divider"></div>
+
+            <div class="results-header">
+              <h2 class="section-title">Metadata &amp; Reader Options</h2>
+              <div class="badges-row">
+                <span class="stat-pill" id="imagesBadge">0 images</span>
+              </div>
             </div>
-            <div class="form-actions-inline">
-              <button type="submit" id="btnAnalyzePdf" class="btn btn-primary">
-                <span class="btn-text">Analyze &amp; Preview PDF</span>
-                <span class="spinner hidden" id="analyzePdfSpinner" aria-hidden="true"></span>
+
+            <fieldset class="metadata-panel form-group">
+              <legend class="metadata-panel-legend">Book metadata</legend>
+              <div class="meta-grid-two">
+                <div>
+                  <label class="meta-field-label" for="metaTitle">Book or Article Title</label>
+                  <input type="text" id="metaTitle" name="title" class="input-text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="meta-field-label" for="metaAuthor">Author</label>
+                  <input type="text" id="metaAuthor" name="author" class="input-text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="meta-field-label" for="metaDate">Publication Date</label>
+                  <input type="text" id="metaDate" name="date" class="input-text" placeholder="YYYY-MM-DD…" autocomplete="off" spellcheck="false">
+                </div>
+                <div>
+                  <label class="meta-field-label" for="metaSitename">Publication or Website</label>
+                  <input type="text" id="metaSitename" name="sitename" class="input-text" autocomplete="off">
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- E-Ink Typography Cards -->
+            <fieldset class="form-group fieldset-clean">
+              <legend class="form-label">Paragraph typography</legend>
+              <div class="options-grid">
+                <div class="option-choice">
+                  <input type="radio" id="webStyleBook" name="paragraphStyle" value="book" class="visually-hidden" checked>
+                  <label class="option-card" for="webStyleBook">
+                    <span class="option-title">Book Style (Recommended)</span>
+                    <span class="option-desc">First-line indentation (1.5em) with continuous editorial paragraph flow.</span>
+                  </label>
+                </div>
+                <div class="option-choice">
+                  <input type="radio" id="webStyleArticle" name="paragraphStyle" value="article" class="visually-hidden">
+                  <label class="option-card" for="webStyleArticle">
+                    <span class="option-title">Article Style</span>
+                    <span class="option-desc">No indentation with clean vertical spacing between paragraphs.</span>
+                  </label>
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- Cover Artwork Studio -->
+            <fieldset class="subpanel form-group">
+              <legend class="metadata-panel-legend">Cover artwork</legend>
+              <div class="checkbox-row">
+                <input type="checkbox" id="generateCover" name="generate_cover" checked>
+                <label for="generateCover">Include cover artwork in the EPUB</label>
+              </div>
+
+              <div class="cover-config-row" id="webCoverConfig">
+                <div class="cover-preview-frame">
+                  <img id="webCoverPreviewImg" alt="Live EPUB cover preview" class="cover-preview-img" width="136" height="204">
+                </div>
+                <div class="cover-controls">
+                  <div>
+                    <label class="meta-field-label" for="webCoverStyle">Cover Style</label>
+                    <select id="webCoverStyle" name="web_cover_style" class="input-text">
+                      <option value="auto" selected>Auto (Primary Image or Generative)</option>
+                      <option value="bauhaus">Bauhaus Geometry</option>
+                      <option value="topo">Topographic Waves</option>
+                      <option value="swiss">Swiss Grid</option>
+                      <option value="constructivist">Constructivist Poster</option>
+                      <option value="halftone">Optical Halftone</option>
+                      <option value="orbits">Astronomical Orbits</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="meta-field-label" for="webCoverFile">Custom Cover Image (Optional)</label>
+                    <div class="inline-file-row">
+                      <input type="file" id="webCoverFile" name="web_cover_file" class="input-file-compact" accept="image/*">
+                      <button type="button" id="btnClearWebCover" class="btn-secondary-sm" hidden>Clear</button>
+                    </div>
+                  </div>
+                  <div class="checkbox-row" id="webCoverFullWrap" hidden>
+                    <input type="checkbox" id="webCoverFull" name="web_cover_full">
+                    <label for="webCoverFull">Full-bleed image (hide editorial title frame)</label>
+                  </div>
+                  <p class="form-hint" id="webCoverHint">Uses the article&rsquo;s primary image when available, otherwise deterministic editorial art.</p>
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- E-Ink Content Preview Disclosure -->
+            <details class="disclosure-panel form-group">
+              <summary class="disclosure-summary">
+                <span class="disclosure-label">Preview extracted article on E-Ink paper</span>
+                <span class="disclosure-meta">Show preview</span>
+              </summary>
+              <div class="eink-preview-container">
+                <div class="eink-screen">
+                  <div id="einkContent" class="eink-body"></div>
+                </div>
+              </div>
+            </details>
+
+            <!-- Generate Action -->
+            <div class="action-footer">
+              <button type="button" id="btnGenerate" class="btn-primary">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span class="btn-text">Generate &amp; Download EPUB</span>
+                <span class="spinner" id="generateSpinner" aria-hidden="true" hidden></span>
               </button>
             </div>
-          </div>
-        </form>
 
-        <div id="pdfStatusMessage" class="status-box hidden" role="status" aria-live="polite"></div>
+            <div id="webGenerateStatusMessage" class="status-box" role="alert" hidden></div>
+
+            <!-- Success Result Card -->
+            <section id="downloadResult" class="result-card" aria-labelledby="webResultTitle" hidden>
+              <div class="result-row">
+                <div class="result-heading-block">
+                  <h3 class="result-title" id="webResultTitle" tabindex="-1">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    <span>EPUB ready to transfer</span>
+                  </h3>
+                  <div class="result-file-meta">
+                    <span class="result-filename" id="downloadFileName">article.epub</span>
+                    <span class="result-filesize" id="downloadFileSize">0 KB</span>
+                  </div>
+                </div>
+                <a id="downloadBtnLink" href="#" class="btn-download" download>Download Again</a>
+              </div>
+            </section>
+          </div>
+        </div>
       </section>
 
-      <!-- PDF Structure Results & Options -->
-      <section id="pdfPreviewCard" class="card preview-card hidden">
-        <div class="preview-header">
-          <h2>Book Structure &amp; E-Ink Options</h2>
-          <div class="badges-row">
-            <span class="badge" id="pdfPagesBadge">0 pages</span>
-            <span class="badge" id="pdfColsBadge">Auto</span>
-            <span class="badge" id="pdfChaptersBadge">0 chapters</span>
-            <span class="badge" id="pdfFootnotesBadge">0 footnotes</span>
-          </div>
-        </div>
+      <!-- ============================================== -->
+      <!-- PANEL 2: PDF TO EPUB (E-INK)                   -->
+      <!-- ============================================== -->
+      <section id="panelPdf" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnPdf" hidden>
+        <div class="panel-inner">
+          <h2 class="visually-hidden">PDF to Reflowable EPUB Converter</h2>
+          <p class="panel-intro">
+            Reconstruct multi-column books and essays with automatic de-hyphenation, linked popup footnotes, embedded illustrations, and nested chapters.
+          </p>
 
-        <div class="metadata-grid">
-          <div class="form-group">
-            <label for="pdfMetaTitle">Book Title</label>
-            <input type="text" id="pdfMetaTitle" name="pdf_title" class="form-input">
-          </div>
-
-          <div class="form-group">
-            <label for="pdfMetaAuthor">Author</label>
-            <input type="text" id="pdfMetaAuthor" name="pdf_author" class="form-input">
-          </div>
-        </div>
-
-        <fieldset class="options-box">
-          <legend class="options-title">E-Ink Reading Configuration</legend>
-
-          <div class="options-row">
-            <div class="option-col">
-              <label class="radio-label">
-                <input type="radio" name="pdfParagraphStyle" value="book" checked>
-                <div>
-                  <strong>Book Style (Recommended)</strong>
-                  <p>Traditional 1.5em paragraph indentation with seamless book flow.</p>
-                </div>
-              </label>
+          <form id="pdfForm">
+            <!-- Local PDFs Quick Access Banner (PDF Toolbox style) -->
+            <div class="local-banner" aria-label="Local PDF selector">
+              <div class="local-banner-header">
+                <svg class="icon-file" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7 21h10a2 2 0 0 0 2-2V9.414a1 1 0 0 0-.293-.707l-5.414-5.414A1 1 0 0 0 12.586 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2z"></path>
+                </svg>
+                <label class="local-banner-label" for="localPdfSelect">Quick-load from Downloads or workspace</label>
+              </div>
+              <div class="local-banner-controls">
+                <select id="localPdfSelect" name="local_path" class="input-text">
+                  <option value="">Select a local PDF…</option>
+                </select>
+                <button type="button" id="btnRefreshPdfs" class="btn-secondary-sm" aria-label="Refresh local PDF list" title="Refresh local PDF list">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="23 4 23 10 17 10"></polyline>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                  <span>Refresh</span>
+                </button>
+              </div>
             </div>
-            <div class="option-col">
-              <label class="radio-label">
-                <input type="radio" name="pdfParagraphStyle" value="article">
-                <div>
-                  <strong>Article Style</strong>
-                  <p>No indentation with vertical spacing between paragraphs.</p>
-                </div>
-              </label>
-            </div>
-          </div>
 
-          <div class="options-row single">
-            <label class="checkbox-label" for="pdfGenerateCover">
-              <input type="checkbox" id="pdfGenerateCover" name="pdf_generate_cover" checked>
-              <span>Include cover artwork in the EPUB</span>
-            </label>
-          </div>
+            <!-- Accessible Button Dropzone (matching PDF Toolbox) -->
+            <input type="file" id="pdfFileInput" name="file" accept=".pdf" hidden>
+            <button type="button" class="dropzone" id="pdfDropzone">
+              <svg class="dropzone-icon" aria-hidden="true" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
+              </svg>
+              <span class="dropzone-text">Drop your PDF file here or click to browse</span>
+              <span class="dropzone-hint">Supports single-column books, multi-column essays, and illustrated editions</span>
+            </button>
 
-          <div class="cover-config-row" id="pdfCoverConfig">
-            <div class="cover-preview-frame">
-              <img id="pdfCoverPreviewImg" alt="EPUB cover preview" class="cover-preview-img">
+            <!-- Active Selected PDF Indicator -->
+            <div class="selected-file-indicator" id="selectedPdfBar" hidden>
+              <div class="selected-file-info">
+                <span class="file-name-text" id="selectedPdfName">document.pdf</span>
+                <span class="file-meta-text" id="selectedPdfMeta"></span>
+              </div>
+              <button type="button" class="btn-clear" id="btnClearSelectedPdf" aria-label="Remove selected PDF">&times;</button>
             </div>
-            <div class="cover-controls">
-              <div class="form-group">
-                <label for="pdfCoverStyle">Cover Style</label>
-                <select id="pdfCoverStyle" name="pdf_cover_style" class="form-input">
-                  <option value="auto" selected>Auto (PDF Cover or Generative)</option>
-                  <option value="bauhaus">Bauhaus Geometry</option>
-                  <option value="topo">Topographic Waves</option>
-                  <option value="swiss">Swiss Grid</option>
-                  <option value="constructivist">Constructivist Poster</option>
-                  <option value="halftone">Optical Halftone</option>
-                  <option value="orbits">Astronomical Orbits</option>
+
+            <!-- Column Layout + Analyze Action -->
+            <div class="pdf-analyze-bar">
+              <div class="pdf-col-field">
+                <label class="form-label" for="pdfColMode">Column layout</label>
+                <select id="pdfColMode" name="col_mode" class="input-text">
+                  <option value="auto" selected>Auto-detect (Recommended)</option>
+                  <option value="2">Force 2 Columns (Double-column books or papers)</option>
+                  <option value="1">Force 1 Column (Standard single-column layout)</option>
                 </select>
               </div>
-              <div class="form-group">
-                <label for="pdfCoverFile">Custom Cover Image (optional)</label>
-                <div class="select-with-btn">
-                  <input type="file" id="pdfCoverFile" name="pdf_cover_file" class="form-input" accept="image/*">
-                  <button type="button" id="btnClearPdfCover" class="btn btn-outline btn-sm hidden" title="Clear custom cover">Clear</button>
+              <button type="submit" id="btnAnalyzePdf" class="btn-primary">
+                <span class="btn-text">Analyze PDF</span>
+                <span class="spinner" id="analyzePdfSpinner" aria-hidden="true" hidden></span>
+              </button>
+            </div>
+          </form>
+
+          <div id="pdfStatusMessage" class="status-box" role="alert" hidden></div>
+
+          <!-- PDF Structure Results & Options -->
+          <div id="pdfPreviewCard" class="results-section" hidden>
+            <div class="section-divider"></div>
+
+            <div class="results-header">
+              <h2 class="section-title">Book Structure &amp; E-Ink Options</h2>
+              <div class="badges-row">
+                <span class="stat-pill" id="pdfPagesBadge">0 pages</span>
+                <span class="stat-pill" id="pdfColsBadge">Auto</span>
+                <span class="stat-pill" id="pdfChaptersBadge">0 chapters</span>
+                <span class="stat-pill" id="pdfFootnotesBadge">0 footnotes</span>
+                <span class="stat-pill" id="pdfImagesBadge" hidden>0 illustrations</span>
+              </div>
+            </div>
+
+            <!-- Book Metadata -->
+            <fieldset class="metadata-panel form-group">
+              <legend class="metadata-panel-legend">Book metadata</legend>
+              <div class="meta-grid-two">
+                <div>
+                  <label class="meta-field-label" for="pdfMetaTitle">Book Title</label>
+                  <input type="text" id="pdfMetaTitle" name="pdf_title" class="input-text" autocomplete="off">
+                </div>
+                <div>
+                  <label class="meta-field-label" for="pdfMetaAuthor">Author</label>
+                  <input type="text" id="pdfMetaAuthor" name="pdf_author" class="input-text" autocomplete="off">
                 </div>
               </div>
-              <label class="checkbox-label hidden" id="pdfCoverFullWrap" for="pdfCoverFull">
-                <input type="checkbox" id="pdfCoverFull" name="pdf_cover_full">
-                <span>Full-bleed image (hide editorial title frame)</span>
-              </label>
-              <p class="cover-source-hint" id="pdfCoverHint">Uses the PDF's graphic cover page if detected, otherwise deterministic editorial art.</p>
+            </fieldset>
+
+            <!-- E-Ink Typography Cards -->
+            <fieldset class="form-group fieldset-clean">
+              <legend class="form-label">Paragraph typography</legend>
+              <div class="options-grid">
+                <div class="option-choice">
+                  <input type="radio" id="pdfStyleBook" name="pdfParagraphStyle" value="book" class="visually-hidden" checked>
+                  <label class="option-card" for="pdfStyleBook">
+                    <span class="option-title">Book Style (Recommended)</span>
+                    <span class="option-desc">Traditional 1.5em paragraph indentation with seamless book flow.</span>
+                  </label>
+                </div>
+                <div class="option-choice">
+                  <input type="radio" id="pdfStyleArticle" name="pdfParagraphStyle" value="article" class="visually-hidden">
+                  <label class="option-card" for="pdfStyleArticle">
+                    <span class="option-title">Article Style</span>
+                    <span class="option-desc">No indentation with clean vertical spacing between paragraphs.</span>
+                  </label>
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- Cover Artwork Studio -->
+            <fieldset class="subpanel form-group">
+              <legend class="metadata-panel-legend">Cover artwork</legend>
+              <div class="checkbox-row">
+                <input type="checkbox" id="pdfGenerateCover" name="pdf_generate_cover" checked>
+                <label for="pdfGenerateCover">Include cover artwork in the EPUB</label>
+              </div>
+
+              <div class="cover-config-row" id="pdfCoverConfig">
+                <div class="cover-preview-frame">
+                  <img id="pdfCoverPreviewImg" alt="Live EPUB cover preview" class="cover-preview-img" width="136" height="204">
+                </div>
+                <div class="cover-controls">
+                  <div>
+                    <label class="meta-field-label" for="pdfCoverStyle">Cover Style</label>
+                    <select id="pdfCoverStyle" name="pdf_cover_style" class="input-text">
+                      <option value="auto" selected>Auto (PDF Cover or Generative)</option>
+                      <option value="bauhaus">Bauhaus Geometry</option>
+                      <option value="topo">Topographic Waves</option>
+                      <option value="swiss">Swiss Grid</option>
+                      <option value="constructivist">Constructivist Poster</option>
+                      <option value="halftone">Optical Halftone</option>
+                      <option value="orbits">Astronomical Orbits</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="meta-field-label" for="pdfCoverFile">Custom Cover Image (Optional)</label>
+                    <div class="inline-file-row">
+                      <input type="file" id="pdfCoverFile" name="pdf_cover_file" class="input-file-compact" accept="image/*">
+                      <button type="button" id="btnClearPdfCover" class="btn-secondary-sm" hidden>Clear</button>
+                    </div>
+                  </div>
+                  <div class="checkbox-row" id="pdfCoverFullWrap" hidden>
+                    <input type="checkbox" id="pdfCoverFull" name="pdf_cover_full">
+                    <label for="pdfCoverFull">Full-bleed image (hide editorial title frame)</label>
+                  </div>
+                  <p class="form-hint" id="pdfCoverHint">Uses the PDF&rsquo;s graphic cover page if detected, otherwise deterministic editorial art.</p>
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- Hierarchical Collapsible Table of Contents Explorer -->
+            <section class="toc-explorer form-group" aria-labelledby="tocHeading">
+              <div class="toc-header">
+                <div class="toc-heading-block">
+                  <h3 class="toc-title" id="tocHeading">Table of Contents</h3>
+                  <p class="toc-summary-text" id="chaptersSummaryHint">Compiled into navigable EPUB chapters</p>
+                </div>
+                <button
+                  type="button"
+                  id="btnToggleTocTree"
+                  class="btn-secondary-sm"
+                  commandfor="chaptersList"
+                  command="--toggle-all"
+                  aria-expanded="false"
+                  hidden
+                >
+                  <span class="expand-label">Expand all</span>
+                  <span class="collapse-label">Collapse all</span>
+                </button>
+              </div>
+
+              <!-- Search / Filter Bar (shown automatically for multi-chapter books) -->
+              <search class="toc-search-bar" id="tocSearchWrap" hidden>
+                <div class="toc-search-input-wrap">
+                  <svg class="toc-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                  <label for="tocSearchInput" class="visually-hidden">Filter chapters and sections</label>
+                  <input
+                    type="search"
+                    id="tocSearchInput"
+                    class="toc-search-input"
+                    placeholder="Filter sections or chapters…"
+                    autocomplete="off"
+                    spellcheck="false"
+                  >
+                </div>
+                <span class="toc-filter-status" id="tocFilterStatus" aria-live="polite"></span>
+              </search>
+
+              <div id="chaptersList" class="toc-tree"></div>
+            </section>
+
+            <!-- Compile EPUB Action -->
+            <div class="action-footer">
+              <button type="button" id="btnGeneratePdf" class="btn-primary">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                <span class="btn-text">Compile &amp; Download EPUB</span>
+                <span class="spinner" id="generatePdfSpinner" aria-hidden="true" hidden></span>
+              </button>
             </div>
+
+            <div id="pdfGenerateStatusMessage" class="status-box" role="alert" hidden></div>
+
+            <!-- PDF Success Result Card -->
+            <section id="pdfDownloadResult" class="result-card" aria-labelledby="pdfResultTitle" hidden>
+              <div class="result-row">
+                <div class="result-heading-block">
+                  <h3 class="result-title" id="pdfResultTitle" tabindex="-1">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    <span>EPUB compiled successfully</span>
+                  </h3>
+                  <div class="result-file-meta">
+                    <span class="result-filename" id="pdfDownloadFileName">book.epub</span>
+                    <span class="result-filesize" id="pdfDownloadFileSize">0 KB</span>
+                  </div>
+                </div>
+                <a id="pdfDownloadBtnLink" href="#" class="btn-download" download>Download Again</a>
+              </div>
+            </section>
           </div>
-        </fieldset>
-
-        <!-- Detected Chapters -->
-        <div class="chapters-box">
-          <div class="chapters-header">
-            <div>
-              <h3>Table of Contents &amp; Detected Chapters</h3>
-              <span class="chapters-hint" id="chaptersSummaryHint">Compiled into navigable EPUB chapters</span>
-            </div>
-            <button type="button" id="btnToggleTocTree" class="btn btn-outline btn-sm hidden">
-              Expand all
-            </button>
-          </div>
-          <div id="chaptersList" class="chapters-list"></div>
-        </div>
-
-        <!-- Compile EPUB Action -->
-        <div class="actions-bar">
-          <button type="button" id="btnGeneratePdf" class="btn btn-success">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span class="btn-text">Compile &amp; Download Complete EPUB</span>
-            <span class="spinner hidden" id="generatePdfSpinner" aria-hidden="true"></span>
-          </button>
-        </div>
-
-        <div id="pdfGenerateStatusMessage" class="status-box hidden" role="status" aria-live="polite"></div>
-
-        <!-- PDF Download Result -->
-        <div id="pdfDownloadResult" class="download-result hidden" role="status" aria-live="polite">
-          <div class="download-icon" aria-hidden="true">✓</div>
-          <div class="download-info">
-            <h4 id="pdfDownloadFileName">book.epub</h4>
-            <span id="pdfDownloadFileSize" class="file-size">0 KB</span>
-          </div>
-          <a id="pdfDownloadBtnLink" href="#" class="btn btn-outline" download>
-            Download again
-          </a>
         </div>
       </section>
-    </div>
 
-  </main>
+      <!-- Polite live status announcements for screen readers -->
+      <div id="srStatus" class="visually-hidden" role="status" aria-live="polite"></div>
+    </main>
+  </div>
 
-  <script src="/static/js/app.js"></script>
+  <script src="/static/js/app.js?v={{ asset_v }}"></script>
 </body>
 </html>

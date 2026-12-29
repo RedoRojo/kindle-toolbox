@@ -1,6 +1,7 @@
 /**
- * Kindle Toolbox - Interactive Frontend
- * Supports Web Article to EPUB and Versatile PDF to EPUB conversion.
+ * Kindle Toolbox — Interactive Frontend
+ * Web Article to EPUB & Versatile PDF to EPUB conversion with live cover preview
+ * and searchable hierarchical Table of Contents explorer.
  */
 
 // Web extraction state
@@ -14,6 +15,9 @@ let webPreviewTimer = null;
 
 // PDF analysis state
 let currentPdfId = null;
+let currentPdfChapters = [];
+let selectedUploadedPdf = null;
+let localPdfFiles = [];
 let pdfCustomCoverId = null;
 let pdfHasPrimaryCover = false;
 let pdfPreviewObjectUrl = null;
@@ -57,7 +61,6 @@ function sanitizeNodeTree(sourceRoot, doc) {
 
     const tag = node.tagName.toLowerCase();
     if (!SAFE_HTML_TAGS.has(tag)) {
-      // Unwrap harmless container elements or drop executable ones completely
       if (["script", "style", "iframe", "object", "embed", "noscript", "svg"].includes(tag)) {
         return null;
       }
@@ -111,56 +114,87 @@ function safeRenderHtmlPreview(container, rawHtml) {
 }
 
 function formatBytes(bytes) {
-  if (bytes === 0) return "0 Bytes";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 Bytes";
   const k = 1024;
   const sizes = ["Bytes", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+function pluralize(count, singular, plural) {
+  return `${count} ${count === 1 ? singular : plural || `${singular}s`}`;
+}
+
+function announceStatus(message) {
+  const sr = document.getElementById("srStatus");
+  if (sr) sr.textContent = message;
 }
 
 function setStatusBox(elementId, message, isError = false) {
   const box = document.getElementById(elementId);
   if (!box) return;
   if (!message) {
-    box.classList.add("hidden");
+    box.hidden = true;
     box.textContent = "";
+    box.className = "status-box";
     return;
   }
   box.textContent = message;
-  box.className = "status-box " + (isError ? "error" : "");
-  box.classList.remove("hidden");
+  box.className = isError ? "status-box error" : "status-box";
+  box.hidden = false;
 }
 
-// Accessible tab switching
-function switchTab(tabId) {
-  const btnWeb = document.getElementById("tabBtnWeb");
-  const btnPdf = document.getElementById("tabBtnPdf");
-  const panelWeb = document.getElementById("panelWeb");
-  const panelPdf = document.getElementById("panelPdf");
+// ==========================================
+// ACCESSIBLE TABS (Roving tabindex + URL sync)
+// ==========================================
+
+function switchTab(tabId, { updateUrl = true, focusTab = false } = {}) {
+  const tabs = [
+    { id: "web", btn: document.getElementById("tabBtnWeb"), panel: document.getElementById("panelWeb") },
+    { id: "pdf", btn: document.getElementById("tabBtnPdf"), panel: document.getElementById("panelPdf") },
+  ];
+
+  tabs.forEach(({ id, btn, panel }) => {
+    const selected = id === tabId;
+    btn.setAttribute("aria-selected", String(selected));
+    btn.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+    if (selected && focusTab) {
+      btn.focus();
+    }
+  });
 
   if (tabId === "pdf") {
-    btnWeb.classList.remove("active");
-    btnWeb.setAttribute("aria-selected", "false");
-    btnPdf.classList.add("active");
-    btnPdf.setAttribute("aria-selected", "true");
-
-    panelWeb.classList.remove("active");
-    panelWeb.hidden = true;
-    panelPdf.classList.add("active");
-    panelPdf.hidden = false;
-
     fetchLocalPdfs();
-  } else {
-    btnPdf.classList.remove("active");
-    btnPdf.setAttribute("aria-selected", "false");
-    btnWeb.classList.add("active");
-    btnWeb.setAttribute("aria-selected", "true");
-
-    panelPdf.classList.remove("active");
-    panelPdf.hidden = true;
-    panelWeb.classList.add("active");
-    panelWeb.hidden = false;
   }
+
+  if (updateUrl) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tabId);
+    window.history.replaceState({}, "", url.toString());
+  }
+}
+
+function initTabsKeyboard() {
+  const tablist = document.querySelector('[role="tablist"]');
+  if (!tablist) return;
+  const tabButtons = Array.from(tablist.querySelectorAll('[role="tab"]'));
+
+  tablist.addEventListener("keydown", (event) => {
+    const currentIndex = tabButtons.indexOf(document.activeElement);
+    if (currentIndex === -1) return;
+
+    let nextIndex = null;
+    if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabButtons.length;
+    else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabButtons.length - 1;
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      switchTab(tabButtons[nextIndex].dataset.tab, { focusTab: true });
+    }
+  });
 }
 
 // ==========================================
@@ -174,9 +208,9 @@ function updateCoverHint(mode) {
     if (webCustomCoverId) {
       hint.textContent = "Using your uploaded custom cover image.";
     } else if (style === "auto" && webHasPrimaryCover) {
-      hint.textContent = "Primary article image detected — composed in editorial cover layout.";
+      hint.textContent = "Primary article image detected and framed for E-Ink.";
     } else if (style === "auto") {
-      hint.textContent = "No primary image found — using deterministic editorial cover art.";
+      hint.textContent = "No primary article image found; using deterministic editorial cover art.";
     } else {
       hint.textContent = "Using deterministic editorial artwork (zero AI, E-Ink optimized).";
     }
@@ -186,9 +220,9 @@ function updateCoverHint(mode) {
     if (pdfCustomCoverId) {
       hint.textContent = "Using your uploaded custom cover image.";
     } else if (style === "auto" && pdfHasPrimaryCover) {
-      hint.textContent = "Graphic cover page detected on PDF page 1 — preserved as EPUB cover.";
+      hint.textContent = "Graphic cover page detected on PDF page 1 and preserved as EPUB cover.";
     } else if (style === "auto") {
-      hint.textContent = "No graphic cover page in PDF — using deterministic editorial cover art.";
+      hint.textContent = "No graphic cover page in PDF; using deterministic editorial cover art.";
     } else {
       hint.textContent = "Using deterministic editorial artwork (zero AI, E-Ink optimized).";
     }
@@ -201,7 +235,7 @@ async function refreshCoverPreview(mode) {
   const isWeb = mode === "web";
   const enabled = document.getElementById(isWeb ? "generateCover" : "pdfGenerateCover").checked;
   const configEl = document.getElementById(isWeb ? "webCoverConfig" : "pdfCoverConfig");
-  configEl.classList.toggle("hidden", !enabled);
+  configEl.hidden = !enabled;
   if (!enabled) return;
 
   const payload = isWeb
@@ -274,16 +308,16 @@ async function handleCoverUpload(mode) {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Invalid cover image");
+      throw new Error(data.detail || "Invalid cover image. Choose a PNG, JPEG, or WebP file.");
     }
     if (isWeb) {
       webCustomCoverId = data.cover_id;
-      document.getElementById("btnClearWebCover").classList.remove("hidden");
-      document.getElementById("webCoverFullWrap").classList.remove("hidden");
+      document.getElementById("btnClearWebCover").hidden = false;
+      document.getElementById("webCoverFullWrap").hidden = false;
     } else {
       pdfCustomCoverId = data.cover_id;
-      document.getElementById("btnClearPdfCover").classList.remove("hidden");
-      document.getElementById("pdfCoverFullWrap").classList.remove("hidden");
+      document.getElementById("btnClearPdfCover").hidden = false;
+      document.getElementById("pdfCoverFullWrap").hidden = false;
     }
     refreshCoverPreview(mode);
   } catch (err) {
@@ -296,14 +330,14 @@ function clearCustomCover(mode) {
   if (mode === "web") {
     webCustomCoverId = null;
     document.getElementById("webCoverFile").value = "";
-    document.getElementById("btnClearWebCover").classList.add("hidden");
-    document.getElementById("webCoverFullWrap").classList.add("hidden");
+    document.getElementById("btnClearWebCover").hidden = true;
+    document.getElementById("webCoverFullWrap").hidden = true;
     document.getElementById("webCoverFull").checked = false;
   } else {
     pdfCustomCoverId = null;
     document.getElementById("pdfCoverFile").value = "";
-    document.getElementById("btnClearPdfCover").classList.add("hidden");
-    document.getElementById("pdfCoverFullWrap").classList.add("hidden");
+    document.getElementById("btnClearPdfCover").hidden = true;
+    document.getElementById("pdfCoverFullWrap").hidden = true;
     document.getElementById("pdfCoverFull").checked = false;
   }
   refreshCoverPreview(mode);
@@ -328,26 +362,23 @@ async function handleExtract(event) {
   if (!url) return;
 
   btnExtract.disabled = true;
-  spinner.classList.remove("hidden");
-  btnText.textContent = "Extracting...";
+  spinner.hidden = false;
+  btnText.textContent = "Extracting…";
 
   const previewCard = document.getElementById("previewCard");
   const downloadResult = document.getElementById("downloadResult");
-  downloadResult.classList.add("hidden");
+  downloadResult.hidden = true;
 
   try {
     const res = await fetch("/api/extract", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: url,
-        include_images: includeImages,
-      }),
+      body: JSON.stringify({ url, include_images: includeImages }),
     });
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Failed to extract article");
+      throw new Error(data.detail || "Could not extract article. Check the URL and try again.");
     }
 
     currentExtractId = data.extract_id;
@@ -360,18 +391,18 @@ async function handleExtract(event) {
     document.getElementById("metaDate").value = data.date || "";
     document.getElementById("metaSitename").value = data.sitename || "";
 
-    const count = data.images_count || 0;
-    document.getElementById("imagesBadge").textContent = `${count} ${count === 1 ? "image" : "images"}`;
+    document.getElementById("imagesBadge").textContent = pluralize(data.images_count || 0, "image");
     safeRenderHtmlPreview(document.getElementById("einkContent"), data.html_body);
 
-    previewCard.classList.remove("hidden");
+    previewCard.hidden = false;
     refreshCoverPreview("web");
+    announceStatus(`Extracted article: ${data.title || "Untitled"}`);
     previewCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
-    setStatusBox("statusMessage", err.message || "Unable to connect to the server", true);
+    setStatusBox("statusMessage", err.message || "Unable to connect to the local server. Check that Kindle Toolbox is running.", true);
   } finally {
     btnExtract.disabled = false;
-    spinner.classList.add("hidden");
+    spinner.hidden = true;
     btnText.textContent = "Extract Article";
   }
 }
@@ -391,52 +422,47 @@ async function handleGenerate() {
   const generateCover = document.getElementById("generateCover").checked;
 
   if (!title) {
-    setStatusBox("webGenerateStatusMessage", "Please provide a title for the book.", true);
+    setStatusBox("webGenerateStatusMessage", "Enter a title before generating the EPUB.", true);
     titleInput.focus();
     return;
   }
 
   btnGenerate.disabled = true;
-  spinner.classList.remove("hidden");
-  btnText.textContent = "Generating EPUB...";
+  spinner.hidden = false;
+  btnText.textContent = "Generating EPUB…";
 
   const downloadResult = document.getElementById("downloadResult");
-  downloadResult.classList.add("hidden");
+  downloadResult.hidden = true;
 
   try {
-    const payload = {
-      extract_id: currentExtractId,
-      url: currentSourceUrl,
-      title: title,
-      author: author,
-      date: date,
-      sitename: sitename,
-      html_body: currentHtmlBody,
-      paragraph_style: paragraphStyle,
-      generate_cover: generateCover,
-      cover_style: document.getElementById("webCoverStyle").value,
-      cover_id: webCustomCoverId,
-      cover_is_full: document.getElementById("webCoverFull").checked,
-    };
-
     const res = await fetch("/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        extract_id: currentExtractId,
+        url: currentSourceUrl,
+        title,
+        author,
+        date,
+        sitename,
+        html_body: currentHtmlBody,
+        paragraph_style: paragraphStyle,
+        generate_cover: generateCover,
+        cover_style: document.getElementById("webCoverStyle").value,
+        cover_id: webCustomCoverId,
+        cover_is_full: document.getElementById("webCoverFull").checked,
+      }),
     });
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Failed to compile e-book");
+      throw new Error(data.detail || "Could not compile EPUB. Try extracting the article again.");
     }
 
     document.getElementById("downloadFileName").textContent = data.filename;
     document.getElementById("downloadFileSize").textContent = formatBytes(data.filesize);
-
-    const link = document.getElementById("downloadBtnLink");
-    link.href = data.download_url;
-
-    downloadResult.classList.remove("hidden");
+    document.getElementById("downloadBtnLink").href = data.download_url;
+    downloadResult.hidden = false;
 
     const autoLink = document.createElement("a");
     autoLink.href = data.download_url;
@@ -445,19 +471,99 @@ async function handleGenerate() {
     autoLink.click();
     document.body.removeChild(autoLink);
 
+    announceStatus(`EPUB ready: ${data.filename}`);
     downloadResult.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (err) {
     setStatusBox("webGenerateStatusMessage", err.message || "Could not generate the EPUB file.", true);
   } finally {
     btnGenerate.disabled = false;
-    spinner.classList.add("hidden");
+    spinner.hidden = true;
     btnText.textContent = "Generate & Download EPUB";
   }
 }
 
 // ==========================================
-// SECTION 2: PDF TO EPUB
+// SECTION 2: PDF TO EPUB (DROPZONE + LOCAL PICKER)
 // ==========================================
+
+function updateSelectedPdfBar() {
+  const bar = document.getElementById("selectedPdfBar");
+  const nameEl = document.getElementById("selectedPdfName");
+  const metaEl = document.getElementById("selectedPdfMeta");
+  const localSelect = document.getElementById("localPdfSelect");
+
+  if (selectedUploadedPdf) {
+    nameEl.textContent = selectedUploadedPdf.name;
+    metaEl.textContent = `(${formatBytes(selectedUploadedPdf.size)}, uploaded)`;
+    bar.hidden = false;
+    return;
+  }
+
+  if (localSelect.value) {
+    const match = localPdfFiles.find((f) => f.path === localSelect.value);
+    if (match) {
+      nameEl.textContent = match.name;
+      metaEl.textContent = `(${formatBytes(match.size)}, local file)`;
+      bar.hidden = false;
+      return;
+    }
+  }
+
+  bar.hidden = true;
+}
+
+function clearSelectedPdf() {
+  selectedUploadedPdf = null;
+  document.getElementById("pdfFileInput").value = "";
+  document.getElementById("localPdfSelect").value = "";
+  updateSelectedPdfBar();
+}
+
+function handleDroppedOrChosenPdf(file) {
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".pdf")) {
+    setStatusBox("pdfStatusMessage", "Choose a file with a .pdf extension.", true);
+    return;
+  }
+  setStatusBox("pdfStatusMessage", "");
+  selectedUploadedPdf = file;
+  document.getElementById("localPdfSelect").value = "";
+  updateSelectedPdfBar();
+}
+
+function initPdfDropzone() {
+  const dropzone = document.getElementById("pdfDropzone");
+  const fileInput = document.getElementById("pdfFileInput");
+
+  dropzone.addEventListener("click", () => fileInput.click());
+
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files.length > 0) {
+      handleDroppedOrChosenPdf(fileInput.files[0]);
+    }
+  });
+
+  ["dragenter", "dragover"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+  });
+
+  ["dragleave", "drop"].forEach((evt) => {
+    dropzone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+    });
+  });
+
+  dropzone.addEventListener("drop", (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      handleDroppedOrChosenPdf(files[0]);
+    }
+  });
+}
 
 async function fetchLocalPdfs() {
   const select = document.getElementById("localPdfSelect");
@@ -465,117 +571,39 @@ async function fetchLocalPdfs() {
     const res = await fetch("/api/pdf/local-files");
     if (!res.ok) return;
     const data = await res.json();
+    localPdfFiles = Array.isArray(data.files) ? data.files : [];
 
     const currentVal = select.value;
-    select.innerHTML = '<option value="">-- Select a local file --</option>';
+    select.replaceChildren();
 
-    data.files.forEach((f) => {
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent = localPdfFiles.length > 0 ? "Select a local PDF…" : "No local PDFs found in Downloads or workspace";
+    select.appendChild(defaultOpt);
+
+    localPdfFiles.forEach((f) => {
       const opt = document.createElement("option");
       opt.value = f.path;
       opt.textContent = `${f.name} (${formatBytes(f.size)})`;
       select.appendChild(opt);
     });
 
-    if (currentVal && data.files.some((f) => f.path === currentVal)) {
+    if (currentVal && localPdfFiles.some((f) => f.path === currentVal)) {
       select.value = currentVal;
-    } else if (data.files.length > 0 && !document.getElementById("pdfFileInput").files.length) {
-      select.value = data.files[0].path;
+    } else if (!selectedUploadedPdf && localPdfFiles.length > 0) {
+      select.value = localPdfFiles[0].path;
     }
+    updateSelectedPdfBar();
   } catch (err) {
     console.warn("Unable to load local PDF files:", err);
   }
 }
 
-function createChapterCard(chap, numberLabel, isChild = false) {
-  const subs = Array.isArray(chap.subheadings) ? chap.subheadings : [];
+// ==========================================
+// HIERARCHICAL COLLAPSIBLE TOC EXPLORER
+// ==========================================
 
-  // Chapters with subheadings render as a collapsible 2-level <details> node
-  if (subs.length > 0) {
-    const details = document.createElement("details");
-    details.className = "toc-group";
-
-    const summary = document.createElement("summary");
-    summary.className = "toc-group-summary";
-
-    const left = document.createElement("div");
-    left.className = "toc-group-title-wrap";
-
-    const chevron = document.createElement("span");
-    chevron.className = "toc-chevron";
-    chevron.setAttribute("aria-hidden", "true");
-    chevron.textContent = "▸";
-
-    const titleSpan = document.createElement("span");
-    titleSpan.className = isChild ? "chapter-item-title" : "toc-part-title";
-    titleSpan.textContent = `${numberLabel}${chap.title}`;
-
-    left.appendChild(chevron);
-    left.appendChild(titleSpan);
-
-    const metaSpan = document.createElement("span");
-    metaSpan.className = "chapter-item-meta";
-    const metaParts = [`${subs.length} section${subs.length === 1 ? "" : "s"}`];
-    if (chap.footnotes_count > 0) {
-      metaParts.push(`${chap.footnotes_count} footnote${chap.footnotes_count === 1 ? "" : "s"}`);
-    }
-    metaSpan.textContent = metaParts.join(" · ");
-
-    summary.appendChild(left);
-    summary.appendChild(metaSpan);
-    details.appendChild(summary);
-
-    if (chap.preview) {
-      const previewDiv = document.createElement("div");
-      previewDiv.className = "chapter-item-preview toc-chapter-preview-inline";
-      previewDiv.textContent = chap.preview;
-      details.appendChild(previewDiv);
-    }
-
-    const ul = document.createElement("ul");
-    ul.className = "toc-subheadings-list";
-    subs.forEach((sub) => {
-      const li = document.createElement("li");
-      li.className = "toc-subheading-item";
-      li.textContent = sub.title;
-      ul.appendChild(li);
-    });
-    details.appendChild(ul);
-    return details;
-  }
-
-  const item = document.createElement("div");
-  item.className = isChild ? "chapter-item toc-child-item" : "chapter-item";
-
-  const topRow = document.createElement("div");
-  topRow.className = "chapter-item-top";
-
-  const titleSpan = document.createElement("span");
-  titleSpan.className = "chapter-item-title";
-  titleSpan.textContent = `${numberLabel}${chap.title}`;
-
-  const metaSpan = document.createElement("span");
-  metaSpan.className = "chapter-item-meta";
-  metaSpan.textContent = `${chap.footnotes_count} footnote${chap.footnotes_count === 1 ? "" : "s"}`;
-
-  topRow.appendChild(titleSpan);
-  topRow.appendChild(metaSpan);
-
-  const previewDiv = document.createElement("div");
-  previewDiv.className = "chapter-item-preview";
-  previewDiv.textContent = chap.preview;
-
-  item.appendChild(topRow);
-  item.appendChild(previewDiv);
-  return item;
-}
-
-function renderHierarchicalChapters(chapters) {
-  const listContainer = document.getElementById("chaptersList");
-  const toggleBtn = document.getElementById("btnToggleTocTree");
-  const hintEl = document.getElementById("chaptersSummaryHint");
-  listContainer.replaceChildren();
-
-  // Group consecutive chapters sharing a non-empty `part` into collapsible top-level sections
+function buildTocTreeData(chapters) {
   const nodes = [];
   let activePartGroup = null;
 
@@ -592,100 +620,331 @@ function renderHierarchicalChapters(chapters) {
       nodes.push({ type: "chapter", chapter: chap });
     }
   });
-
-  const hasHierarchy = nodes.some(
-    (n) => n.type === "part" || (n.type === "chapter" && (n.chapter.subheadings || []).length > 0)
-  );
-  const autoOpen = chapters.length <= 12;
-
-  nodes.forEach((node, topIdx) => {
-    if (node.type === "part") {
-      const details = document.createElement("details");
-      details.className = "toc-group";
-      if (autoOpen) details.open = true;
-
-      const summary = document.createElement("summary");
-      summary.className = "toc-group-summary";
-
-      const left = document.createElement("div");
-      left.className = "toc-group-title-wrap";
-
-      const chevron = document.createElement("span");
-      chevron.className = "toc-chevron";
-      chevron.setAttribute("aria-hidden", "true");
-      chevron.textContent = "▸";
-
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "toc-part-title";
-      titleSpan.textContent = node.title;
-
-      left.appendChild(chevron);
-      left.appendChild(titleSpan);
-
-      const partFns = node.chapters.reduce((sum, c) => sum + (c.footnotes_count || 0), 0);
-      const metaParts = [`${node.chapters.length} chapter${node.chapters.length === 1 ? "" : "s"}`];
-      if (partFns > 0) {
-        metaParts.push(`${partFns} footnote${partFns === 1 ? "" : "s"}`);
-      }
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "chapter-item-meta";
-      metaSpan.textContent = metaParts.join(" · ");
-
-      summary.appendChild(left);
-      summary.appendChild(metaSpan);
-      details.appendChild(summary);
-
-      const childrenWrap = document.createElement("div");
-      childrenWrap.className = "toc-group-children";
-      node.chapters.forEach((chap, cIdx) => {
-        childrenWrap.appendChild(createChapterCard(chap, `${cIdx + 1}. `, true));
-      });
-      details.appendChild(childrenWrap);
-      listContainer.appendChild(details);
-    } else {
-      const card = createChapterCard(node.chapter, hasHierarchy ? "" : `${topIdx + 1}. `, false);
-      if (autoOpen && card.tagName === "DETAILS") {
-        card.open = true;
-      }
-      listContainer.appendChild(card);
-    }
-  });
-
-  if (hasHierarchy) {
-    hintEl.textContent = `${nodes.length} top-level section${nodes.length === 1 ? "" : "s"} · ${chapters.length} chapter${chapters.length === 1 ? "" : "s"} (click any section to expand)`;
-    toggleBtn.classList.remove("hidden");
-    toggleBtn.textContent = autoOpen ? "Collapse all" : "Expand all";
-    toggleBtn.dataset.expanded = autoOpen ? "true" : "false";
-  } else {
-    hintEl.textContent = "Compiled into navigable EPUB chapters";
-    toggleBtn.classList.add("hidden");
-  }
+  return nodes;
 }
 
-function toggleAllTocGroups() {
+function createNestedChapterElement(chap, indexNum, forceOpen = false) {
+  const subs = Array.isArray(chap.subheadings) ? chap.subheadings : [];
+
+  if (subs.length > 0) {
+    const liWrap = document.createElement("li");
+    const details = document.createElement("details");
+    details.className = "toc-group toc-group-nested";
+    if (forceOpen) details.open = true;
+
+    const summary = document.createElement("summary");
+    summary.className = "toc-group-summary";
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "toc-group-title";
+    const numSpan = document.createElement("span");
+    numSpan.className = "toc-row-num";
+    numSpan.textContent = `${indexNum}.`;
+    titleSpan.appendChild(numSpan);
+    titleSpan.appendChild(document.createTextNode(chap.title));
+
+    const countParts = [pluralize(subs.length, "section")];
+    if (chap.footnotes_count > 0) {
+      countParts.push(pluralize(chap.footnotes_count, "note"));
+    }
+    const countSpan = document.createElement("span");
+    countSpan.className = "toc-group-count";
+    countSpan.textContent = countParts.join(", ");
+
+    summary.appendChild(titleSpan);
+    summary.appendChild(countSpan);
+    details.appendChild(summary);
+
+    const wrap = document.createElement("div");
+    wrap.className = "toc-subheadings-wrap";
+    if (chap.preview) {
+      const snip = document.createElement("div");
+      snip.className = "toc-chapter-snippet";
+      snip.textContent = chap.preview;
+      wrap.appendChild(snip);
+    }
+    const ul = document.createElement("ul");
+    ul.className = "toc-subheadings-list";
+    subs.forEach((sub) => {
+      const li = document.createElement("li");
+      li.className = "toc-subheading-item";
+      li.textContent = sub.title;
+      ul.appendChild(li);
+    });
+    wrap.appendChild(ul);
+    details.appendChild(wrap);
+    liWrap.appendChild(details);
+    return liWrap;
+  }
+
+  const li = document.createElement("li");
+  li.className = "toc-chapter-row";
+
+  const top = document.createElement("div");
+  top.className = "toc-row-top";
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "toc-row-title";
+  const numSpan = document.createElement("span");
+  numSpan.className = "toc-row-num";
+  numSpan.textContent = `${indexNum}.`;
+  titleSpan.appendChild(numSpan);
+  titleSpan.appendChild(document.createTextNode(chap.title));
+  top.appendChild(titleSpan);
+
+  if (chap.footnotes_count > 0) {
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "toc-row-meta";
+    metaSpan.textContent = pluralize(chap.footnotes_count, "note");
+    top.appendChild(metaSpan);
+  }
+
+  li.appendChild(top);
+
+  if (chap.preview) {
+    const prev = document.createElement("div");
+    prev.className = "toc-row-preview";
+    prev.textContent = chap.preview;
+    li.appendChild(prev);
+  }
+  return li;
+}
+
+function createTopLevelChapterElement(chap, indexNum, showIndex, forceOpen = false) {
+  const subs = Array.isArray(chap.subheadings) ? chap.subheadings : [];
+
+  if (subs.length > 0) {
+    const details = document.createElement("details");
+    details.className = "toc-group";
+    if (forceOpen) details.open = true;
+
+    const summary = document.createElement("summary");
+    summary.className = "toc-group-summary";
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "toc-group-title";
+    if (showIndex) {
+      const numSpan = document.createElement("span");
+      numSpan.className = "toc-row-num";
+      numSpan.textContent = `${indexNum}.`;
+      titleSpan.appendChild(numSpan);
+    }
+    titleSpan.appendChild(document.createTextNode(chap.title));
+
+    const countParts = [pluralize(subs.length, "section")];
+    if (chap.footnotes_count > 0) {
+      countParts.push(pluralize(chap.footnotes_count, "note"));
+    }
+    const countSpan = document.createElement("span");
+    countSpan.className = "toc-group-count";
+    countSpan.textContent = countParts.join(", ");
+
+    summary.appendChild(titleSpan);
+    summary.appendChild(countSpan);
+    details.appendChild(summary);
+
+    const wrap = document.createElement("div");
+    wrap.className = "toc-subheadings-wrap";
+    if (chap.preview) {
+      const snip = document.createElement("div");
+      snip.className = "toc-chapter-snippet";
+      snip.textContent = chap.preview;
+      wrap.appendChild(snip);
+    }
+    const ul = document.createElement("ul");
+    ul.className = "toc-subheadings-list";
+    subs.forEach((sub) => {
+      const li = document.createElement("li");
+      li.className = "toc-subheading-item";
+      li.textContent = sub.title;
+      ul.appendChild(li);
+    });
+    wrap.appendChild(ul);
+    details.appendChild(wrap);
+    return details;
+  }
+
+  const row = document.createElement("div");
+  row.className = "toc-leaf-row";
+
+  const top = document.createElement("div");
+  top.className = "toc-row-top";
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "toc-row-title";
+  if (showIndex) {
+    const numSpan = document.createElement("span");
+    numSpan.className = "toc-row-num";
+    numSpan.textContent = `${indexNum}.`;
+    titleSpan.appendChild(numSpan);
+  }
+  titleSpan.appendChild(document.createTextNode(chap.title));
+  top.appendChild(titleSpan);
+
+  if (chap.footnotes_count > 0) {
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "toc-row-meta";
+    metaSpan.textContent = pluralize(chap.footnotes_count, "footnote");
+    top.appendChild(metaSpan);
+  }
+
+  row.appendChild(top);
+  if (chap.preview) {
+    const prev = document.createElement("div");
+    prev.className = "toc-row-preview";
+    prev.textContent = chap.preview;
+    row.appendChild(prev);
+  }
+  return row;
+}
+
+function syncTocToggleAllButton() {
   const listContainer = document.getElementById("chaptersList");
   const toggleBtn = document.getElementById("btnToggleTocTree");
-  const currentlyExpanded = toggleBtn.dataset.expanded === "true";
-  const nextState = !currentlyExpanded;
+  if (!listContainer || !toggleBtn) return;
+
+  const items = listContainer.querySelectorAll("details.toc-group");
+  if (items.length === 0) {
+    toggleBtn.hidden = true;
+    return;
+  }
+  toggleBtn.hidden = false;
+  const allOpen = Array.from(items).every((d) => d.open);
+  toggleBtn.setAttribute("aria-expanded", String(allOpen));
+}
+
+function runTocToggleAll() {
+  const listContainer = document.getElementById("chaptersList");
+  const toggleBtn = document.getElementById("btnToggleTocTree");
+  if (!listContainer || !toggleBtn) return;
+
+  const shouldExpand = toggleBtn.getAttribute("aria-expanded") !== "true";
   listContainer.querySelectorAll("details.toc-group").forEach((d) => {
-    d.open = nextState;
+    d.open = shouldExpand;
   });
-  toggleBtn.dataset.expanded = nextState ? "true" : "false";
-  toggleBtn.textContent = nextState ? "Collapse all" : "Expand all";
+  syncTocToggleAllButton();
 }
 
-function onLocalPdfChange() {
-  const select = document.getElementById("localPdfSelect");
-  if (select.value) {
-    document.getElementById("pdfFileInput").value = "";
-  }
-}
+function renderHierarchicalChapters(chapters, query = "") {
+  const listContainer = document.getElementById("chaptersList");
+  const hintEl = document.getElementById("chaptersSummaryHint");
+  const searchWrap = document.getElementById("tocSearchWrap");
+  const filterStatus = document.getElementById("tocFilterStatus");
 
-function onPdfFileSelected() {
-  const fileInput = document.getElementById("pdfFileInput");
-  if (fileInput.files.length > 0) {
-    document.getElementById("localPdfSelect").value = "";
+  const rawQuery = (query || "").trim().toLowerCase();
+  const allNodes = buildTocTreeData(chapters);
+  const hasHierarchy = allNodes.some(
+    (n) => n.type === "part" || (n.type === "chapter" && (n.chapter.subheadings || []).length > 0)
+  );
+
+  // Show filter bar for larger documents (> 8 chapters or hierarchical books)
+  searchWrap.hidden = chapters.length <= 8 && !hasHierarchy;
+
+  // Filter nodes if a search query is active
+  let visibleNodes = allNodes;
+  let matchedChaptersCount = chapters.length;
+
+  if (rawQuery) {
+    visibleNodes = [];
+    matchedChaptersCount = 0;
+
+    allNodes.forEach((node) => {
+      if (node.type === "part") {
+        const partMatches = node.title.toLowerCase().includes(rawQuery);
+        const matchingChaps = partMatches
+          ? node.chapters
+          : node.chapters.filter((c) => {
+              if (c.title.toLowerCase().includes(rawQuery)) return true;
+              return (c.subheadings || []).some((s) => s.title.toLowerCase().includes(rawQuery));
+            });
+
+        if (matchingChaps.length > 0) {
+          visibleNodes.push({ type: "part", title: node.title, chapters: matchingChaps });
+          matchedChaptersCount += matchingChaps.length;
+        }
+      } else {
+        const c = node.chapter;
+        const matchedSubs = (c.subheadings || []).filter((s) =>
+          s.title.toLowerCase().includes(rawQuery)
+        );
+        if (c.title.toLowerCase().includes(rawQuery) || matchedSubs.length > 0) {
+          visibleNodes.push({
+            type: "chapter",
+            chapter: {
+              ...c,
+              subheadings: c.title.toLowerCase().includes(rawQuery) ? c.subheadings : matchedSubs,
+            },
+          });
+          matchedChaptersCount += 1;
+        }
+      }
+    });
   }
+
+  const fragment = document.createDocumentFragment();
+  const autoOpen = Boolean(rawQuery) || chapters.length <= 12;
+
+  if (visibleNodes.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "toc-empty-state";
+    empty.textContent = `No sections or chapters match “${query.trim()}”.`;
+    fragment.appendChild(empty);
+  } else {
+    visibleNodes.forEach((node, topIdx) => {
+      if (node.type === "part") {
+        const details = document.createElement("details");
+        details.className = "toc-group";
+        if (autoOpen) details.open = true;
+
+        const summary = document.createElement("summary");
+        summary.className = "toc-group-summary";
+
+        const titleSpan = document.createElement("span");
+        titleSpan.className = "toc-group-title";
+        titleSpan.textContent = node.title;
+
+        const partNotes = node.chapters.reduce((sum, c) => sum + (c.footnotes_count || 0), 0);
+        const pillParts = [pluralize(node.chapters.length, "chapter")];
+        if (partNotes > 0) pillParts.push(pluralize(partNotes, "note"));
+
+        const countSpan = document.createElement("span");
+        countSpan.className = "toc-group-count";
+        countSpan.textContent = pillParts.join(", ");
+
+        summary.appendChild(titleSpan);
+        summary.appendChild(countSpan);
+        details.appendChild(summary);
+
+        const ul = document.createElement("ul");
+        ul.className = "toc-children-list";
+        node.chapters.forEach((chap, cIdx) => {
+          ul.appendChild(createNestedChapterElement(chap, cIdx + 1, Boolean(rawQuery)));
+        });
+        details.appendChild(ul);
+        fragment.appendChild(details);
+      } else {
+        fragment.appendChild(
+          createTopLevelChapterElement(node.chapter, topIdx + 1, !hasHierarchy, autoOpen)
+        );
+      }
+    });
+  }
+
+  listContainer.replaceChildren(fragment);
+
+  if (hasHierarchy) {
+    hintEl.textContent = `${pluralize(allNodes.length, "top-level section")}, ${pluralize(chapters.length, "chapter")}`;
+  } else {
+    hintEl.textContent = `${pluralize(chapters.length, "chapter")} ready for Kindle navigation`;
+  }
+
+  if (rawQuery) {
+    filterStatus.textContent = `Showing ${matchedChaptersCount} of ${chapters.length}`;
+  } else {
+    filterStatus.textContent = "";
+  }
+
+  syncTocToggleAllButton();
 }
 
 async function handleAnalyzePdf(event) {
@@ -693,16 +952,12 @@ async function handleAnalyzePdf(event) {
   setStatusBox("pdfStatusMessage", "");
   setStatusBox("pdfGenerateStatusMessage", "");
 
-  const localSelect = document.getElementById("localPdfSelect");
-  const fileInput = document.getElementById("pdfFileInput");
+  const localPath = document.getElementById("localPdfSelect").value;
   const colMode = document.getElementById("pdfColMode").value;
 
-  const localPath = localSelect.value;
-  const uploadedFile = fileInput.files[0];
-
-  if (!localPath && !uploadedFile) {
-    setStatusBox("pdfStatusMessage", "Please select a local PDF file or upload one from your device.", true);
-    localSelect.focus();
+  if (!localPath && !selectedUploadedPdf) {
+    setStatusBox("pdfStatusMessage", "Select a local PDF or drop a PDF file above before analyzing.", true);
+    document.getElementById("pdfDropzone").focus();
     return;
   }
 
@@ -711,17 +966,17 @@ async function handleAnalyzePdf(event) {
   const btnText = btnAnalyze.querySelector(".btn-text");
 
   btnAnalyze.disabled = true;
-  spinner.classList.remove("hidden");
-  btnText.textContent = "Analyzing PDF & Columns...";
+  spinner.hidden = false;
+  btnText.textContent = "Analyzing PDF…";
 
   const previewCard = document.getElementById("pdfPreviewCard");
   const downloadResult = document.getElementById("pdfDownloadResult");
-  downloadResult.classList.add("hidden");
+  downloadResult.hidden = true;
 
   const formData = new FormData();
   formData.append("col_mode", colMode);
-  if (uploadedFile) {
-    formData.append("file", uploadedFile);
+  if (selectedUploadedPdf) {
+    formData.append("file", selectedUploadedPdf);
   } else if (localPath) {
     formData.append("local_path", localPath);
   }
@@ -734,38 +989,50 @@ async function handleAnalyzePdf(event) {
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Failed to analyze PDF");
+      throw new Error(data.detail || "Could not analyze this PDF. Verify it is not corrupted or password-protected.");
     }
 
     currentPdfId = data.pdf_id;
+    currentPdfChapters = Array.isArray(data.chapters) ? data.chapters : [];
     pdfHasPrimaryCover = Boolean(data.has_cover_image);
 
-    document.getElementById("pdfPagesBadge").textContent = `${data.total_pages} pages`;
+    document.getElementById("pdfPagesBadge").textContent = pluralize(data.total_pages, "page");
     document.getElementById("pdfColsBadge").textContent = data.detected_col_mode;
-    document.getElementById("pdfChaptersBadge").textContent = `${data.chapters_count} chapters`;
-    document.getElementById("pdfFootnotesBadge").textContent = `${data.total_footnotes} linked footnotes`;
+    document.getElementById("pdfChaptersBadge").textContent = pluralize(data.chapters_count, "chapter");
+    document.getElementById("pdfFootnotesBadge").textContent = pluralize(data.total_footnotes, "footnote");
+
+    const imgBadge = document.getElementById("pdfImagesBadge");
+    if (data.images_count && data.images_count > 0) {
+      imgBadge.textContent = pluralize(data.images_count, "illustration");
+      imgBadge.hidden = false;
+    } else {
+      imgBadge.hidden = true;
+    }
 
     document.getElementById("pdfMetaTitle").value = data.title || "";
     document.getElementById("pdfMetaAuthor").value = data.author || "";
 
-    renderHierarchicalChapters(data.chapters);
+    const searchInput = document.getElementById("tocSearchInput");
+    if (searchInput) searchInput.value = "";
+    renderHierarchicalChapters(currentPdfChapters, "");
 
-    previewCard.classList.remove("hidden");
+    previewCard.hidden = false;
     refreshCoverPreview("pdf");
+    announceStatus(`Analyzed PDF: ${data.title || "Document"}, ${data.chapters_count} chapters detected`);
     previewCard.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
     setStatusBox("pdfStatusMessage", err.message || "Unable to process PDF file.", true);
   } finally {
     btnAnalyze.disabled = false;
-    spinner.classList.add("hidden");
-    btnText.textContent = "Analyze & Preview PDF";
+    spinner.hidden = true;
+    btnText.textContent = "Analyze PDF";
   }
 }
 
 async function handleConvertPdf() {
   setStatusBox("pdfGenerateStatusMessage", "");
   if (!currentPdfId) {
-    setStatusBox("pdfGenerateStatusMessage", "Please analyze a PDF document first.", true);
+    setStatusBox("pdfGenerateStatusMessage", "Analyze a PDF document first.", true);
     return;
   }
 
@@ -780,17 +1047,17 @@ async function handleConvertPdf() {
   const generateCover = document.getElementById("pdfGenerateCover").checked;
 
   if (!title) {
-    setStatusBox("pdfGenerateStatusMessage", "Please provide a title for the book.", true);
+    setStatusBox("pdfGenerateStatusMessage", "Enter a book title before compiling the EPUB.", true);
     titleInput.focus();
     return;
   }
 
   btnGenerate.disabled = true;
-  spinner.classList.remove("hidden");
-  btnText.textContent = "Compiling Multi-Chapter EPUB...";
+  spinner.hidden = false;
+  btnText.textContent = "Compiling EPUB…";
 
   const downloadResult = document.getElementById("pdfDownloadResult");
-  downloadResult.classList.add("hidden");
+  downloadResult.hidden = true;
 
   try {
     const res = await fetch("/api/pdf/convert", {
@@ -798,8 +1065,8 @@ async function handleConvertPdf() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         pdf_id: currentPdfId,
-        title: title,
-        author: author,
+        title,
+        author,
         paragraph_style: paragraphStyle,
         generate_cover: generateCover,
         cover_style: document.getElementById("pdfCoverStyle").value,
@@ -810,16 +1077,13 @@ async function handleConvertPdf() {
 
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(data.detail || "Failed to compile EPUB");
+      throw new Error(data.detail || "Could not compile EPUB. Try analyzing the PDF again.");
     }
 
     document.getElementById("pdfDownloadFileName").textContent = data.filename;
     document.getElementById("pdfDownloadFileSize").textContent = formatBytes(data.filesize);
-
-    const link = document.getElementById("pdfDownloadBtnLink");
-    link.href = data.download_url;
-
-    downloadResult.classList.remove("hidden");
+    document.getElementById("pdfDownloadBtnLink").href = data.download_url;
+    downloadResult.hidden = false;
 
     const autoLink = document.createElement("a");
     autoLink.href = data.download_url;
@@ -828,20 +1092,35 @@ async function handleConvertPdf() {
     autoLink.click();
     document.body.removeChild(autoLink);
 
+    announceStatus(`EPUB compiled: ${data.filename}`);
     downloadResult.scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (err) {
-    setStatusBox("pdfGenerateStatusMessage", err.message || "Could not generate EPUB.", true);
+    setStatusBox("pdfGenerateStatusMessage", err.message || "Could not compile EPUB.", true);
   } finally {
     btnGenerate.disabled = false;
-    spinner.classList.add("hidden");
-    btnText.textContent = "Compile & Download Complete EPUB";
+    spinner.hidden = true;
+    btnText.textContent = "Compile & Download EPUB";
   }
 }
 
+// ==========================================
+// INITIALIZATION
+// ==========================================
+
 document.addEventListener("DOMContentLoaded", () => {
+  // Tab events + URL state sync
   document.getElementById("tabBtnWeb").addEventListener("click", () => switchTab("web"));
   document.getElementById("tabBtnPdf").addEventListener("click", () => switchTab("pdf"));
+  initTabsKeyboard();
 
+  const initialTab = new URLSearchParams(window.location.search).get("tab");
+  if (initialTab === "pdf") {
+    switchTab("pdf", { updateUrl: false });
+  } else {
+    fetchLocalPdfs();
+  }
+
+  // Web article handlers
   document.getElementById("extractForm").addEventListener("submit", handleExtract);
   document.getElementById("btnGenerate").addEventListener("click", handleGenerate);
 
@@ -854,13 +1133,56 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById(id).addEventListener("input", () => scheduleCoverPreview("web"));
   });
 
+  // Update preview disclosure label text on toggle
+  const previewDisclosure = document.querySelector(".disclosure-panel");
+  if (previewDisclosure) {
+    previewDisclosure.addEventListener("toggle", () => {
+      const meta = previewDisclosure.querySelector(".disclosure-meta");
+      if (meta) meta.textContent = previewDisclosure.open ? "Hide preview" : "Show preview";
+    });
+  }
+
+  // PDF handlers
+  initPdfDropzone();
   document.getElementById("pdfForm").addEventListener("submit", handleAnalyzePdf);
-  document.getElementById("localPdfSelect").addEventListener("change", onLocalPdfChange);
-  document.getElementById("pdfFileInput").addEventListener("change", onPdfFileSelected);
+  document.getElementById("localPdfSelect").addEventListener("change", () => {
+    if (document.getElementById("localPdfSelect").value) {
+      selectedUploadedPdf = null;
+      document.getElementById("pdfFileInput").value = "";
+    }
+    updateSelectedPdfBar();
+  });
+  document.getElementById("btnClearSelectedPdf").addEventListener("click", clearSelectedPdf);
   document.getElementById("btnRefreshPdfs").addEventListener("click", fetchLocalPdfs);
-  document.getElementById("btnToggleTocTree").addEventListener("click", toggleAllTocGroups);
   document.getElementById("btnGeneratePdf").addEventListener("click", handleConvertPdf);
 
+  // TOC expand/collapse all via Invoker Commands API with click fallback (Modern Web Guidance)
+  if (Object.hasOwn(HTMLButtonElement.prototype, "commandForElement")) {
+    document.addEventListener("command", (event) => {
+      if (event.command === "--toggle-all" && event.target.id === "chaptersList") {
+        runTocToggleAll();
+      }
+    }, { capture: true });
+  } else {
+    document.getElementById("btnToggleTocTree").addEventListener("click", runTocToggleAll);
+  }
+
+  // Keep Expand/Collapse All button synced when individual <details> items are toggled
+  document.addEventListener("toggle", (event) => {
+    if (event.target instanceof HTMLDetailsElement && event.target.matches("#chaptersList details.toc-group")) {
+      syncTocToggleAllButton();
+    }
+  }, { capture: true });
+
+  // Live TOC search/filter
+  const tocSearchInput = document.getElementById("tocSearchInput");
+  if (tocSearchInput) {
+    tocSearchInput.addEventListener("input", () => {
+      renderHierarchicalChapters(currentPdfChapters, tocSearchInput.value);
+    });
+  }
+
+  // PDF cover handlers
   document.getElementById("pdfGenerateCover").addEventListener("change", () => refreshCoverPreview("pdf"));
   document.getElementById("pdfCoverStyle").addEventListener("change", () => refreshCoverPreview("pdf"));
   document.getElementById("pdfCoverFull").addEventListener("change", () => refreshCoverPreview("pdf"));
@@ -869,6 +1191,4 @@ document.addEventListener("DOMContentLoaded", () => {
   ["pdfMetaTitle", "pdfMetaAuthor"].forEach((id) => {
     document.getElementById(id).addEventListener("input", () => scheduleCoverPreview("pdf"));
   });
-
-  fetchLocalPdfs();
 });

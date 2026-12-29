@@ -145,13 +145,23 @@ def _resolve_cover_source(
     return style, None, False
 
 
+def _get_asset_version() -> str:
+    """Computes a lightweight cache-busting token from static asset mtimes."""
+    mtimes = []
+    for rel in ("static/css/style.css", "static/js/app.js"):
+        p = BASE_DIR / rel
+        if p.exists():
+            mtimes.append(int(p.stat().st_mtime))
+    return str(max(mtimes)) if mtimes else "1"
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index_page(request: Request):
     """Main web application UI."""
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={},
+        context={"asset_v": _get_asset_version()},
     )
 
 
@@ -371,6 +381,7 @@ def analyze_pdf_endpoint(
             "dominant_cols": structured_data["dominant_cols"],
             "chapters_count": structured_data["chapters_count"],
             "total_footnotes": structured_data["total_footnotes"],
+            "images_count": structured_data.get("images_count", 0),
             "has_cover_image": bool(structured_data.get("has_cover_image", False)),
             "chapters": chapters_summary,
         }
