@@ -932,17 +932,26 @@ def create_multi_chapter_epub(
         book.add_item(c_item)
 
         epub_chapters.append(c_item)
-        link = epub.Link(file_name, c_title, chap_slug)
+        chap_link = epub.Link(file_name, c_title, chap_slug)
+        subheadings = chap.get("subheadings") or []
+        if subheadings:
+            sub_links = tuple(
+                epub.Link(f"{file_name}#{s['id']}", s["title"], f"{chap_slug}_{s['id']}")
+                for s in subheadings
+            )
+            toc_item: Any = (chap_link, sub_links)
+        else:
+            toc_item = chap_link
 
         if c_part:
             if c_part != current_toc_part:
                 _flush_toc_part()
                 current_toc_part = c_part
                 current_part_first_href = file_name
-            current_part_links.append(link)
+            current_part_links.append(toc_item)
         else:
             _flush_toc_part()
-            toc_entries.append(link)
+            toc_entries.append(toc_item)
 
     _flush_toc_part()
 
@@ -1042,6 +1051,8 @@ def analyze_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, Any]:
         {
             "id": c["id"],
             "title": c["title"],
+            "part": c.get("part", ""),
+            "subheadings": c.get("subheadings", []),
             "footnotes_count": c["footnotes_count"],
         }
         for c in structured["chapters"]

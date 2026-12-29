@@ -1665,28 +1665,31 @@ def _segment_with_pdf_toc(
             page_to_idxs.setdefault(p, []).append(idx)
 
     # Plan TOC boundaries in order: (start_line_idx, consume_end_idx, kind, title)
+    # Hierarchy rules:
+    # - L1 matching PART_REGEX (when followed by L2 children): sets `part` group; L2 children become chapters, L3+ become subheadings.
+    # - Non-Part L1 (e.g. Preface, Introduction, Explanatory Notes, Bibliography, or normal Book Chapter):
+    #   becomes a single chapter; all its L2+ children become anchored <h2> subheadings nested under it in TOC.
     events: List[Tuple[int, int, str, str]] = []
     cursor = 0
-    last_non_part_chapter_page: Optional[int] = None
+    in_part_section = False
 
     for entry_i, (lvl, title, pg) in enumerate(toc_entries):
         is_part = lvl == 1 and bool(PART_REGEX.match(title))
-        # Treat level>=2 entries that share the exact same page as a non-Part parent/sibling
-        # as in-chapter <h2> subheadings so we don't create tiny 3-line XHTML files.
-        next_is_same_page_l2 = (
-            is_part
-            and entry_i + 1 < len(toc_entries)
-            and toc_entries[entry_i + 1][0] >= 2
-            and toc_entries[entry_i + 1][2] == pg
+        has_l2_children = (
+            entry_i + 1 < len(toc_entries) and toc_entries[entry_i + 1][0] >= 2
         )
-        if is_part and next_is_same_page_l2:
-            kind = "part"
-        elif lvl >= 2 and last_non_part_chapter_page == pg:
-            kind = "subheading"
-        else:
+
+        if lvl == 1:
+            if is_part and has_l2_children:
+                kind = "part"
+                in_part_section = True
+            else:
+                kind = "chapter"
+                in_part_section = False
+        elif lvl == 2 and in_part_section:
             kind = "chapter"
-            if not is_part:
-                last_non_part_chapter_page = pg
+        else:
+            kind = "subheading"
 
         norm_target = _normalize_heading_match(title)
         matched_start: Optional[int] = None
@@ -1740,7 +1743,7 @@ def _segment_with_pdf_toc(
             else:
                 continue
 
-        events.append((matched_start, matched_end if matched_end is not None else matched_start, kind, title))
+        events.append((matched_start, matched_end if matched_end is not None else matched_start, kind, title, in_part_section))
         cursor = max(cursor, matched_end if matched_end is not None else matched_start)
 
     if not events:
@@ -1767,7 +1770,7 @@ def _segment_with_pdf_toc(
         current_lines = []
 
     # Walk events and slice raw_document_lines cleanly between boundaries
-    for ev_i, (ev_start, ev_end, kind, ev_title) in enumerate(events):
+    for ev_i, (ev_start, ev_end, kind, ev_title, ev_in_part) in enumerate(events):
         next_start = events[ev_i + 1][0] if ev_i + 1 < len(events) else len(raw_document_lines)
         body_slice = raw_document_lines[ev_end:next_start]
 
@@ -1790,7 +1793,7 @@ def _segment_with_pdf_toc(
             _flush_chap()
             if PART_REGEX.match(ev_title):
                 current_part = ev_title
-            elif ev_title.lower() in ("bibliography", "appendix", "index", "notes", "list of illustrations", "explanatory notes"):
+            elif not ev_in_part:
                 current_part = ""
             current_title = ev_title
             current_lines = list(body_slice)
@@ -2174,6 +2177,8 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         paras_html = []
         chap_fns = _assign_chapter_footnote_uids(chap.get("footnotes", []))
         chap_linked_refs: set = set()
+        chap_subheadings: List[Dict[str, str]] = []
+        sub_counter = 0
         need_no_indent = True
         chap_blocks = chap["blocks"]
         b_idx = 0
@@ -2206,7 +2211,15 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 linked_sub = link_footnotes_in_text(
                     escaped_sub, chap_fns, linked_set=chap_linked_refs, pages=b_pages
                 )
-                paras_html.append(f'<h2 class="section-subtitle">{linked_sub}</h2>')
+                clean_toc_sub = re.sub(r"[\*†‡§]+$", "", b_text).strip()
+                is_roman_only = bool(re.match(r"^[IVXLCDM]{1,6}\.?$", clean_toc_sub))
+                if not is_roman_only and len(clean_toc_sub) >= 3:
+                    sub_counter += 1
+                    sub_id = f"sub-{sub_counter}"
+                    chap_subheadings.append({"id": sub_id, "title": clean_toc_sub})
+                    paras_html.append(f'<h2 id="{sub_id}" class="section-subtitle">{linked_sub}</h2>')
+                else:
+                    paras_html.append(f'<h2 class="section-subtitle">{linked_sub}</h2>')
                 need_no_indent = True
                 b_idx += 1
                 continue
@@ -2245,6 +2258,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 "id": chap["id"],
                 "title": chap["title"],
                 "part": chap.get("part", ""),
+                "subheadings": chap_subheadings,
                 "html_body": full_chap_body,
                 "footnotes_count": len(chap_fns),
             }

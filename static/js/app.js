@@ -486,6 +486,194 @@ async function fetchLocalPdfs() {
   }
 }
 
+function createChapterCard(chap, numberLabel, isChild = false) {
+  const subs = Array.isArray(chap.subheadings) ? chap.subheadings : [];
+
+  // Chapters with subheadings render as a collapsible 2-level <details> node
+  if (subs.length > 0) {
+    const details = document.createElement("details");
+    details.className = "toc-group";
+
+    const summary = document.createElement("summary");
+    summary.className = "toc-group-summary";
+
+    const left = document.createElement("div");
+    left.className = "toc-group-title-wrap";
+
+    const chevron = document.createElement("span");
+    chevron.className = "toc-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▸";
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = isChild ? "chapter-item-title" : "toc-part-title";
+    titleSpan.textContent = `${numberLabel}${chap.title}`;
+
+    left.appendChild(chevron);
+    left.appendChild(titleSpan);
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "chapter-item-meta";
+    const metaParts = [`${subs.length} section${subs.length === 1 ? "" : "s"}`];
+    if (chap.footnotes_count > 0) {
+      metaParts.push(`${chap.footnotes_count} footnote${chap.footnotes_count === 1 ? "" : "s"}`);
+    }
+    metaSpan.textContent = metaParts.join(" · ");
+
+    summary.appendChild(left);
+    summary.appendChild(metaSpan);
+    details.appendChild(summary);
+
+    if (chap.preview) {
+      const previewDiv = document.createElement("div");
+      previewDiv.className = "chapter-item-preview toc-chapter-preview-inline";
+      previewDiv.textContent = chap.preview;
+      details.appendChild(previewDiv);
+    }
+
+    const ul = document.createElement("ul");
+    ul.className = "toc-subheadings-list";
+    subs.forEach((sub) => {
+      const li = document.createElement("li");
+      li.className = "toc-subheading-item";
+      li.textContent = sub.title;
+      ul.appendChild(li);
+    });
+    details.appendChild(ul);
+    return details;
+  }
+
+  const item = document.createElement("div");
+  item.className = isChild ? "chapter-item toc-child-item" : "chapter-item";
+
+  const topRow = document.createElement("div");
+  topRow.className = "chapter-item-top";
+
+  const titleSpan = document.createElement("span");
+  titleSpan.className = "chapter-item-title";
+  titleSpan.textContent = `${numberLabel}${chap.title}`;
+
+  const metaSpan = document.createElement("span");
+  metaSpan.className = "chapter-item-meta";
+  metaSpan.textContent = `${chap.footnotes_count} footnote${chap.footnotes_count === 1 ? "" : "s"}`;
+
+  topRow.appendChild(titleSpan);
+  topRow.appendChild(metaSpan);
+
+  const previewDiv = document.createElement("div");
+  previewDiv.className = "chapter-item-preview";
+  previewDiv.textContent = chap.preview;
+
+  item.appendChild(topRow);
+  item.appendChild(previewDiv);
+  return item;
+}
+
+function renderHierarchicalChapters(chapters) {
+  const listContainer = document.getElementById("chaptersList");
+  const toggleBtn = document.getElementById("btnToggleTocTree");
+  const hintEl = document.getElementById("chaptersSummaryHint");
+  listContainer.replaceChildren();
+
+  // Group consecutive chapters sharing a non-empty `part` into collapsible top-level sections
+  const nodes = [];
+  let activePartGroup = null;
+
+  chapters.forEach((chap) => {
+    const partName = (chap.part || "").trim();
+    if (partName) {
+      if (!activePartGroup || activePartGroup.title !== partName) {
+        activePartGroup = { type: "part", title: partName, chapters: [] };
+        nodes.push(activePartGroup);
+      }
+      activePartGroup.chapters.push(chap);
+    } else {
+      activePartGroup = null;
+      nodes.push({ type: "chapter", chapter: chap });
+    }
+  });
+
+  const hasHierarchy = nodes.some(
+    (n) => n.type === "part" || (n.type === "chapter" && (n.chapter.subheadings || []).length > 0)
+  );
+  const autoOpen = chapters.length <= 12;
+
+  nodes.forEach((node, topIdx) => {
+    if (node.type === "part") {
+      const details = document.createElement("details");
+      details.className = "toc-group";
+      if (autoOpen) details.open = true;
+
+      const summary = document.createElement("summary");
+      summary.className = "toc-group-summary";
+
+      const left = document.createElement("div");
+      left.className = "toc-group-title-wrap";
+
+      const chevron = document.createElement("span");
+      chevron.className = "toc-chevron";
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.textContent = "▸";
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "toc-part-title";
+      titleSpan.textContent = node.title;
+
+      left.appendChild(chevron);
+      left.appendChild(titleSpan);
+
+      const partFns = node.chapters.reduce((sum, c) => sum + (c.footnotes_count || 0), 0);
+      const metaParts = [`${node.chapters.length} chapter${node.chapters.length === 1 ? "" : "s"}`];
+      if (partFns > 0) {
+        metaParts.push(`${partFns} footnote${partFns === 1 ? "" : "s"}`);
+      }
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "chapter-item-meta";
+      metaSpan.textContent = metaParts.join(" · ");
+
+      summary.appendChild(left);
+      summary.appendChild(metaSpan);
+      details.appendChild(summary);
+
+      const childrenWrap = document.createElement("div");
+      childrenWrap.className = "toc-group-children";
+      node.chapters.forEach((chap, cIdx) => {
+        childrenWrap.appendChild(createChapterCard(chap, `${cIdx + 1}. `, true));
+      });
+      details.appendChild(childrenWrap);
+      listContainer.appendChild(details);
+    } else {
+      const card = createChapterCard(node.chapter, hasHierarchy ? "" : `${topIdx + 1}. `, false);
+      if (autoOpen && card.tagName === "DETAILS") {
+        card.open = true;
+      }
+      listContainer.appendChild(card);
+    }
+  });
+
+  if (hasHierarchy) {
+    hintEl.textContent = `${nodes.length} top-level section${nodes.length === 1 ? "" : "s"} · ${chapters.length} chapter${chapters.length === 1 ? "" : "s"} (click any section to expand)`;
+    toggleBtn.classList.remove("hidden");
+    toggleBtn.textContent = autoOpen ? "Collapse all" : "Expand all";
+    toggleBtn.dataset.expanded = autoOpen ? "true" : "false";
+  } else {
+    hintEl.textContent = "Compiled into navigable EPUB chapters";
+    toggleBtn.classList.add("hidden");
+  }
+}
+
+function toggleAllTocGroups() {
+  const listContainer = document.getElementById("chaptersList");
+  const toggleBtn = document.getElementById("btnToggleTocTree");
+  const currentlyExpanded = toggleBtn.dataset.expanded === "true";
+  const nextState = !currentlyExpanded;
+  listContainer.querySelectorAll("details.toc-group").forEach((d) => {
+    d.open = nextState;
+  });
+  toggleBtn.dataset.expanded = nextState ? "true" : "false";
+  toggleBtn.textContent = nextState ? "Collapse all" : "Expand all";
+}
+
 function onLocalPdfChange() {
   const select = document.getElementById("localPdfSelect");
   if (select.value) {
@@ -560,35 +748,7 @@ async function handleAnalyzePdf(event) {
     document.getElementById("pdfMetaTitle").value = data.title || "";
     document.getElementById("pdfMetaAuthor").value = data.author || "";
 
-    const listContainer = document.getElementById("chaptersList");
-    listContainer.replaceChildren();
-
-    data.chapters.forEach((chap, idx) => {
-      const item = document.createElement("div");
-      item.className = "chapter-item";
-
-      const topRow = document.createElement("div");
-      topRow.className = "chapter-item-top";
-
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "chapter-item-title";
-      titleSpan.textContent = `${idx + 1}. ${chap.title}`;
-
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "chapter-item-meta";
-      metaSpan.textContent = `${chap.footnotes_count} footnote${chap.footnotes_count === 1 ? "" : "s"}`;
-
-      topRow.appendChild(titleSpan);
-      topRow.appendChild(metaSpan);
-
-      const previewDiv = document.createElement("div");
-      previewDiv.className = "chapter-item-preview";
-      previewDiv.textContent = chap.preview;
-
-      item.appendChild(topRow);
-      item.appendChild(previewDiv);
-      listContainer.appendChild(item);
-    });
+    renderHierarchicalChapters(data.chapters);
 
     previewCard.classList.remove("hidden");
     refreshCoverPreview("pdf");
@@ -698,6 +858,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("localPdfSelect").addEventListener("change", onLocalPdfChange);
   document.getElementById("pdfFileInput").addEventListener("change", onPdfFileSelected);
   document.getElementById("btnRefreshPdfs").addEventListener("click", fetchLocalPdfs);
+  document.getElementById("btnToggleTocTree").addEventListener("click", toggleAllTocGroups);
   document.getElementById("btnGeneratePdf").addEventListener("click", handleConvertPdf);
 
   document.getElementById("pdfGenerateCover").addEventListener("change", () => refreshCoverPreview("pdf"));

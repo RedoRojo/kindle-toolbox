@@ -354,6 +354,8 @@ def analyze_pdf_endpoint(
             {
                 "id": c["id"],
                 "title": c["title"],
+                "part": c.get("part", ""),
+                "subheadings": c.get("subheadings", []),
                 "preview": _build_chapter_preview(c["html_body"]),
                 "footnotes_count": c["footnotes_count"],
             }

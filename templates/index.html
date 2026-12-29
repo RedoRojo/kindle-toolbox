@@ -400,8 +400,13 @@
         <!-- Detected Chapters -->
         <div class="chapters-box">
           <div class="chapters-header">
-            <h3>Table of Contents &amp; Detected Chapters</h3>
-            <span class="chapters-hint">Compiled into navigable EPUB chapters</span>
+            <div>
+              <h3>Table of Contents &amp; Detected Chapters</h3>
+              <span class="chapters-hint" id="chaptersSummaryHint">Compiled into navigable EPUB chapters</span>
+            </div>
+            <button type="button" id="btnToggleTocTree" class="btn btn-outline btn-sm hidden">
+              Expand all
+            </button>
           </div>
           <div id="chaptersList" class="chapters-list"></div>
         </div>

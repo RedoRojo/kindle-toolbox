@@ -769,6 +769,109 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Hierarchical TOC Tree */
+.toc-group {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.toc-group[open] {
+  border-color: var(--border-focus);
+}
+
+.toc-group-summary {
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease;
+}
+
+.toc-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+.toc-group-summary:hover {
+  background-color: var(--surface-hover);
+}
+
+.toc-group-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.toc-chevron {
+  display: inline-block;
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  transition: transform 0.18s ease;
+  flex-shrink: 0;
+}
+
+.toc-group[open] > .toc-group-summary .toc-chevron {
+  transform: rotate(90deg);
+  color: var(--text-muted);
+}
+
+.toc-part-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.toc-group-children {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.4rem 0.75rem 0.75rem 1.45rem;
+  border-top: 1px solid var(--border);
+  background-color: #0e1015;
+}
+
+.toc-child-item {
+  border-left: 2px solid var(--border-focus);
+  padding: 0.55rem 0.85rem;
+}
+
+.toc-subheadings-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem 0.75rem 0.7rem 1.9rem;
+  border-top: 1px solid var(--border);
+  background-color: #0e1015;
+}
+
+.toc-subheading-item {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  position: relative;
+  padding-left: 0.85rem;
+  line-height: 1.35;
+}
+
+.toc-subheading-item::before {
+  content: "–";
+  position: absolute;
+  left: 0;
+  color: var(--text-dim);
+}
+
+.toc-chapter-preview-inline {
+  padding: 0.55rem 1rem 0.35rem 1.9rem;
+  border-top: 1px solid var(--border);
+  background-color: #0e1015;
+}
+
 /* Cover Configuration & Live Preview */
 .cover-config-row {
   display: grid;
