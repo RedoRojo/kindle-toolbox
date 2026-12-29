@@ -876,13 +876,29 @@ def create_multi_chapter_epub(
 
     # Narrative chapters
     epub_chapters = []
-    toc_links = []
+    toc_entries = []
+    pad = 3 if len(chapters) >= 100 else 2
+
+    current_toc_part = ""
+    current_part_links: List[Any] = []
+    current_part_first_href = ""
+
+    def _flush_toc_part():
+        nonlocal current_toc_part, current_part_links, current_part_first_href
+        if current_toc_part and current_part_links:
+            toc_entries.append(
+                (epub.Section(current_toc_part, href=current_part_first_href), tuple(current_part_links))
+            )
+        current_toc_part = ""
+        current_part_links = []
+        current_part_first_href = ""
 
     for idx, chap in enumerate(chapters):
         c_title = chap.get("title") or f"Chapter {idx + 1}"
         c_part = (chap.get("part") or "").strip()
         c_html = chap.get("html_body") or "<p></p>"
-        file_name = f"chap_{idx + 1:02d}.xhtml"
+        chap_slug = f"chap_{idx + 1:0{pad}d}"
+        file_name = f"{chap_slug}.xhtml"
 
         safe_c_title = _esc(c_title)
         part_header_html = f'    <p class="chapter-part">{_esc(c_part)}</p>\n' if c_part else ""
@@ -916,7 +932,19 @@ def create_multi_chapter_epub(
         book.add_item(c_item)
 
         epub_chapters.append(c_item)
-        toc_links.append(epub.Link(file_name, c_title, f"chap_{idx + 1:02d}"))
+        link = epub.Link(file_name, c_title, chap_slug)
+
+        if c_part:
+            if c_part != current_toc_part:
+                _flush_toc_part()
+                current_toc_part = c_part
+                current_part_first_href = file_name
+            current_part_links.append(link)
+        else:
+            _flush_toc_part()
+            toc_entries.append(link)
+
+    _flush_toc_part()
 
     # Table of contents & dual navigation
     front_matter_links = []
@@ -925,7 +953,7 @@ def create_multi_chapter_epub(
     front_matter_links.append(epub.Link("title.xhtml", title, "title_page"))
     front_matter_links.append(epub.Link("credits.xhtml", "Credits", "credits_page"))
 
-    book.toc = tuple(front_matter_links + toc_links)
+    book.toc = tuple(front_matter_links + toc_entries)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
 

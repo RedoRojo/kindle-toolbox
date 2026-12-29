@@ -232,6 +232,101 @@ class KindleToolboxCLITests(unittest.TestCase):
         self.assertEqual(prev_custom.status_code, 200)
         self.assertEqual(Image.open(io.BytesIO(prev_custom.content)).size, (COVER_W, COVER_H))
 
+    def test_pua_ligatures_embedded_toc_and_content_images(self):
+        import io
+        import xml.etree.ElementTree as ET
+        from PIL import Image, ImageDraw
+        from core.epub_generator import build_epub_from_pdf
+        from core.pdf_to_epub import clean_pdf_text_artifacts, detect_pua_ligature_map, extract_structured_pdf
+
+        # 1. Standard Unicode ligatures & PUA ligature replacement helper
+        sample_map = {"\ue053": "Th", "\ue04e": "Th"}
+        cleaned = clean_pdf_text_artifacts("\ue053e diﬀerence in \ue04eeory and Reuniﬁcation", sample_map)
+        self.assertEqual(cleaned, "The difference in Theory and Reunification")
+
+        # 2. Build a multi-part PDF with embedded TOC, printed TOC without dot leaders,
+        # a graphic cover, a real content illustration + caption, and an OCR-style full-page background
+        art = Image.new("RGB", (600, 420), "#2F4858")
+        ImageDraw.Draw(art).rectangle([(80, 60), (520, 360)], fill="#E5D8D0")
+        art_buf = io.BytesIO()
+        art.save(art_buf, format="JPEG")
+        art_bytes = art_buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp).resolve()
+            pdf_path = tmp_path / "structured_book.pdf"
+            doc = pymupdf.open()
+
+            # Page 1: Graphic cover
+            p1 = doc.new_page(width=360, height=504)
+            p1.insert_image(p1.rect, stream=art_bytes)
+
+            # Page 2: Credits page
+            p2 = doc.new_page(width=360, height=504)
+            p2.insert_text((36, 90), "Structured History\nAlan Author\nSecond edition\nISBN: 978-0-000000-00-0", fontsize=10)
+
+            # Page 3: Printed Table of Contents (no dot leaders)
+            p3 = doc.new_page(width=360, height=504)
+            p3.insert_text(
+                (36, 70),
+                "Table of Contents\nPreface\nPart One: Origins\nFirst Chapter\nSecond Chapter",
+                fontsize=10,
+            )
+
+            # Page 4: Preface
+            p4 = doc.new_page(width=360, height=504)
+            p4.insert_text((36, 65), "Preface", fontsize=18)
+            p4.insert_text((36, 110), "This preface introduces the full historical analysis.", fontsize=10)
+
+            # Page 5: Part One + First Chapter + real illustration with numbered caption
+            p5 = doc.new_page(width=360, height=504)
+            p5.insert_text((36, 55), "Part One: Origins", fontsize=16)
+            p5.insert_text((36, 85), "First Chapter", fontsize=16)
+            p5.insert_text((36, 120), "Narrative text before the historical photograph.", fontsize=10)
+            p5.insert_image(pymupdf.Rect(60, 150, 300, 310), stream=art_bytes)
+            p5.insert_text((60, 330), "1. Historical archive photograph.", fontsize=9)
+
+            # Page 6: Second Chapter with an OCR-like background image covered by text (must be ignored!)
+            p6 = doc.new_page(width=360, height=504)
+            p6.insert_image(p6.rect, stream=art_bytes, keep_proportion=False)
+            p6.insert_text((36, 65), "Second Chapter", fontsize=16)
+            p6.insert_text((36, 110), "Long body paragraph overlapping a scanned background image must not embed the scan.", fontsize=10)
+
+            doc.set_metadata({"title": "Structured History", "author": "Alan Author"})
+            doc.set_toc([
+                [1, "Preface", 4],
+                [1, "Part One: Origins", 5],
+                [2, "First Chapter", 5],
+                [2, "Second Chapter", 6],
+            ])
+            doc.save(str(pdf_path))
+            doc.close()
+
+            data = extract_structured_pdf(str(pdf_path))
+            self.assertEqual(data["title"], "Structured History")
+            self.assertEqual(data["author"], "Alan Author")
+            self.assertTrue(data["has_cover_image"])
+            self.assertEqual(data["chapters_count"], 3)
+            self.assertEqual([c["title"] for c in data["chapters"]], ["Preface", "First Chapter", "Second Chapter"])
+            self.assertEqual(data["chapters"][1]["part"], "Part One: Origins")
+            self.assertEqual(data["images_count"], 1)
+            self.assertIn("<figure>", data["chapters"][1]["html_body"])
+            self.assertIn("<figcaption>1. Historical archive photograph.</figcaption>", data["chapters"][1]["html_body"])
+            self.assertNotIn("Table of Contents", data["chapters"][0]["html_body"])
+            self.assertIn("ISBN: 978-0-000000-00-0", data["edition_info"])
+
+            out_epub = tmp_path / "structured.epub"
+            build_epub_from_pdf(str(pdf_path), output_path=out_epub)
+            with zipfile.ZipFile(out_epub, "r") as zf:
+                names = zf.namelist()
+                self.assertTrue(any("images/pdf_img_001.jpg" in n for n in names))
+                for n in names:
+                    if n.endswith((".xhtml", ".ncx")):
+                        ET.fromstring(zf.read(n))
+                nav_xml = zf.read("EPUB/nav.xhtml").decode("utf-8")
+                self.assertIn("Part One: Origins", nav_xml)
+                self.assertIn("First Chapter", nav_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

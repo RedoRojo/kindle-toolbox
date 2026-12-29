@@ -8,11 +8,13 @@ title extraction, and structured chapter/section segmentation.
 
 from collections import Counter
 from html import escape as html_escape
+import io
 import re
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
 
 import pymupdf
+from PIL import Image
 
 
 HEADING_REGEX = re.compile(
@@ -136,17 +138,137 @@ NON_AUTHOR_FIRST_WORDS = {
 
 NUMERIC_FOOTNOTE_START_RE = re.compile(r"^(\d{1,3})\s+([A-ZÁÉÍÓÚÑ\(\"“'].*)")
 SYMBOL_FOOTNOTE_START_RE = re.compile(r"^(\*{1,3}|†|‡|§)\s*([A-ZÁÉÍÓÚÑa-z\"“'\(\[].*)")
+DATE_MONTH_AFTER_NUM_RE = re.compile(
+    r"^(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"Jan\.?|Feb\.?|Mar\.?|Apr\.?|Jun\.?|Jul\.?|Aug\.?|Sep\.?|Sept\.?|Oct\.?|Nov\.?|Dec\.?|"
+    r"enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)"
+    r"(?:,|\s+\d{4}\b)",
+    re.IGNORECASE,
+)
+
+UNICODE_LIGATURE_MAP = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+    }
+)
+
+_TH_UPPER_SUFFIXES = {
+    "e", "at", "is", "ey", "ere", "ese", "eir", "en", "us", "ree", "ird",
+    "ose", "ough", "ought", "eory", "eses", "omas", "ank", "an", "rough",
+    "eodore", "em", "emselves", "erefore", "at's", "at’s", "ey're", "ey’re",
+    "ere's", "ere’s", "ink", "inking", "roughout", "ousand", "ousands",
+}
+
+_TOC_SKIP_TITLES = {
+    "cover",
+    "title",
+    "title page",
+    "half title",
+    "copyright",
+    "credits",
+    "table of contents",
+    "contents",
+    "índice",
+    "indice",
+    "cubierta",
+    "portada",
+    "portadilla",
+}
 
 
-def clean_pdf_text_artifacts(text: str) -> str:
+def detect_pua_ligature_map(doc: pymupdf.Document) -> Dict[str, str]:
     """
-    Sanitizes common encoding artifacts found in Ghostscript/PDFCreator PDFs:
-    - Converts control glyphs \\x02 and \\x15 to uppercase 'N'.
+    Scans the PDF for Private Use Area (U+E000..U+F8FF) ligature glyphs (commonly produced
+    by Adobe/InDesign/Calibre Type3 font subsets, e.g. 'Th', 'fi', 'fl', 'ff') and infers
+    their clean ASCII replacements automatically from word-context statistics.
+    """
+    total = len(doc)
+    if total == 0:
+        return {}
+
+    # Sample up to 160 evenly-spaced pages across the document for speed + coverage
+    step = max(1, total // 160)
+    sample_pnos = list(range(0, total, step))
+    if (total - 1) not in sample_pnos:
+        sample_pnos.append(total - 1)
+
+    word_start_suffixes: Dict[str, Counter] = {}
+    mid_word_contexts: Dict[str, Counter] = {}
+
+    pua_word_re = re.compile(r"([A-Za-z'’]*)([\ue000-\uf8ff])([A-Za-z'’]*)")
+    for pno in sample_pnos:
+        txt = doc[pno].get_text("text")
+        if not any("\ue000" <= ch <= "\uf8ff" for ch in txt):
+            continue
+        for m in pua_word_re.finditer(txt):
+            pre, ch, suf = m.group(1), m.group(2), m.group(3)
+            if not pre and suf:
+                word_start_suffixes.setdefault(ch, Counter())[suf.lower()] += 1
+            elif pre or suf:
+                mid_word_contexts.setdefault(ch, Counter())[(pre.lower(), suf.lower())] += 1
+
+    mapping: Dict[str, str] = {}
+    all_chars = set(word_start_suffixes.keys()) | set(mid_word_contexts.keys())
+
+    for ch in all_chars:
+        start_c = word_start_suffixes.get(ch, Counter())
+        mid_c = mid_word_contexts.get(ch, Counter())
+
+        # Check capitalized 'Th' ligature (e.g. \ue053e -> The, \ue04eeses -> Theses)
+        th_distinct = sum(1 for suf in start_c if suf in _TH_UPPER_SUFFIXES)
+        th_hits = sum(cnt for suf, cnt in start_c.items() if suf in _TH_UPPER_SUFFIXES)
+        total_start = sum(start_c.values())
+        if th_distinct >= 2 or (th_hits >= 3 and total_start > 0 and th_hits / total_start >= 0.6):
+            mapping[ch] = "Th"
+            continue
+
+        # Check common mid-word ligatures (ffi, ffl, ff, fi, fl, th)
+        ctx_strs = [f"{p}|{s}" for (p, s) in mid_c]
+        start_strs = [f"|{s}" for s in start_c]
+        all_ctx = ctx_strs + start_strs
+        if not all_ctx:
+            continue
+
+        def _score(patterns: Tuple[str, ...]) -> int:
+            return sum(1 for pat in patterns if any(pat in item for item in all_ctx))
+
+        scores = {
+            "ffi": _score(("o|ce", "o|cial", "di|cult", "su|cient", "e|cient")),
+            "ffl": _score(("ba|e", "shu|e", "ri|e", "mu|e")),
+            "ff": _score(("di|er", "e|ect", "su|er", "a|air", "o|er", "sta|")),
+            "fi": _score(("|rst", "|nd", "|ve", "|nal", "|gure", "signi|c", "con|rm", "de|n", "speci|c")),
+            "fl": _score(("in|uenc", "con|ict", "re|ect", "|ag", "|ow", "|oor", "|ight")),
+            "th": _score(("wi|", "o|er", "bo|", "no|ing", "fa|er", "mo|er", "au|or")),
+        }
+        best_lig, best_score = max(scores.items(), key=lambda kv: kv[1])
+        if best_score >= 2:
+            mapping[ch] = best_lig
+
+    return mapping
+
+
+def clean_pdf_text_artifacts(text: str, pua_map: Optional[Dict[str, str]] = None) -> str:
+    """
+    Sanitizes common encoding artifacts found in PDFs:
+    - Converts Ghostscript/PDFCreator control glyphs \\x02 and \\x15 to uppercase 'N'.
+    - Expands standard Unicode presentation ligatures (ﬁ, ﬂ, ﬀ, ﬃ, ﬄ) to plain letters.
+    - Applies detected Private Use Area ligature replacements (e.g. \\ue053 -> 'Th').
     - Strips non-printable ASCII control characters.
     """
     if not text:
         return ""
     t = text.replace("\x02", "N").replace("\x15", "N")
+    t = t.translate(UNICODE_LIGATURE_MAP)
+    if pua_map:
+        for bad_ch, repl in pua_map.items():
+            if bad_ch in t:
+                t = t.replace(bad_ch, repl)
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x14\x16-\x1f]", "", t)
     return t
 
@@ -405,17 +527,19 @@ def extract_pdf_cover_image(page: pymupdf.Page) -> Optional[bytes]:
     return hi_pix.tobytes("jpeg")
 
 
-def is_title_credits_page(page: pymupdf.Page) -> bool:
+def is_title_credits_page(page: pymupdf.Page, pua_map: Optional[Dict[str, str]] = None) -> bool:
     """
     Detects whether an opening PDF page is a title/half-title or publisher credits page.
     Matches pages with relatively short text containing editorial metadata keywords.
     """
-    text = clean_pdf_text_artifacts(page.get_text("text")).strip()
-    if not text or len(text) > 750:
+    text = clean_pdf_text_artifacts(page.get_text("text"), pua_map).strip()
+    if not text or len(text) > 850:
         return False
 
     keywords = (
         "edition:",
+        "second edition",
+        "first edition",
         "language:",
         "digitized",
         "distributed",
@@ -428,6 +552,10 @@ def is_title_credits_page(page: pymupdf.Page) -> bool:
         "all rights reserved",
         "published by",
         "printed in",
+        "proof-reading",
+        "ebook produced",
+        "wellred books",
+        "smashwords",
         "edición:",
         "edicion:",
         "lengua:",
@@ -444,16 +572,18 @@ def is_title_credits_page(page: pymupdf.Page) -> bool:
     )
     text_low = text.lower()
     matches = sum(1 for kw in keywords if kw in text_low)
-    return matches >= 2 or (len(text) < 300 and matches >= 1)
+    return matches >= 2 or (len(text) < 350 and matches >= 1)
 
 
-def extract_p1_info(page: pymupdf.Page) -> Tuple[str, str, str]:
+def extract_p1_info(page: pymupdf.Page, pua_map: Optional[Dict[str, str]] = None) -> Tuple[str, str, str]:
     """
     Extracts title, author, and formatted edition credits HTML from an opening credits page.
     Returns (detected_title, detected_author, credits_html).
     """
-    text = clean_pdf_text_artifacts(page.get_text("text")).strip()
-    lines = [clean_pdf_text_artifacts(l).strip() for l in text.splitlines() if l.strip()]
+    text = clean_pdf_text_artifacts(page.get_text("text"), pua_map).strip()
+    lines = [clean_pdf_text_artifacts(l, pua_map).strip() for l in text.splitlines() if l.strip()]
+    # Drop standalone page number at top/bottom of credits page
+    lines = [l for l in lines if not re.match(r"^\d{1,3}$", l)]
 
     title_candidate = ""
     author_candidate = ""
@@ -461,6 +591,8 @@ def extract_p1_info(page: pymupdf.Page) -> Tuple[str, str, str]:
 
     credit_kws = (
         "edition:",
+        "second edition",
+        "first edition",
         "language:",
         "digitized",
         "distributed",
@@ -470,6 +602,11 @@ def extract_p1_info(page: pymupdf.Page) -> Tuple[str, str, str]:
         "translated by",
         "copyright",
         "published by",
+        "proof-reading",
+        "layout and",
+        "ebook produced",
+        "all images",
+        "books,",
         "edición:",
         "edicion:",
         "lengua:",
@@ -622,29 +759,38 @@ def extract_opening_visual_title(
     return visual_title, visual_author, consumed_bboxes
 
 
-def is_printed_toc_page(page: pymupdf.Page) -> bool:
+def is_printed_toc_page(page: pymupdf.Page, pua_map: Optional[Dict[str, str]] = None) -> bool:
     """
-    Detects whether a PDF page is a legacy printed table of contents with dot leaders
-    and print page numbers (e.g., 'Chapter 1 ....... 15'), so it can be omitted from the
-    narrative body (EPUB navigation is handled natively via nav.xhtml / toc.ncx).
+    Detects whether a PDF page is a printed table of contents — either classic print style
+    with dot leaders ('Chapter 1 ....... 15') or Calibre/digital style ('Table of Contents'
+    followed by short chapter-title entries without dot leaders).
     """
-    text = clean_pdf_text_artifacts(page.get_text("text"))
+    text = clean_pdf_text_artifacts(page.get_text("text"), pua_map)
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     if not lines:
         return False
 
+    # Ignore standalone page numbers when inspecting TOC headers
+    non_num_lines = [l for l in lines if not re.match(r"^\d{1,3}$", l)]
+    if not non_num_lines:
+        return False
+
+    head_sample = "\n".join(non_num_lines[:3])
     has_toc_header = bool(
-        re.search(r"^\s*(CONTENTS|TABLE\s+OF\s+CONTENTS|ÍNDICE|INDICE|TABLA\s+DE\s+CONTENIDO)\b", text, re.I)
+        re.search(r"^\s*(CONTENTS|TABLE\s+OF\s+CONTENTS|ÍNDICE|INDICE|TABLA\s+DE\s+CONTENIDO)\b", head_sample, re.I | re.M)
     )
 
     dotted_lines = sum(
         1
-        for l in lines
+        for l in non_num_lines
         if re.search(r"(\.{3,}|\…|\.\s*\.\s*\.)\s*\d+\s*$", l) or re.search(r"(\.{3,}|\…)", l)
     )
 
-    if has_toc_header and (dotted_lines >= 3 or len(lines) < 25):
-        return True
+    if has_toc_header:
+        # Classic dotted TOC or digital list-of-titles TOC (short lines without sentence punctuation)
+        short_title_lines = sum(1 for l in non_num_lines[1:] if len(l) <= 75 and not l.endswith("."))
+        if dotted_lines >= 3 or len(non_num_lines) < 25 or short_title_lines >= 6:
+            return True
 
     if dotted_lines >= 5:
         return True
@@ -747,12 +893,14 @@ def extract_block_footnotes(
     dominant_size: float = 11.0,
     page_height: float = 842.0,
     page_num: int = 1,
+    pua_map: Optional[Dict[str, str]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Inspects individual lines inside a PyMuPDF text block to isolate footnotes
     (numeric markers like '1 ...' or symbol markers like '* ...', '*...', '† ...'
     in smaller type or located in the lower band of the page).
-    Prevents footnotes adjacent to signatures or short footers from leaking into body text.
+    Prevents footnotes adjacent to signatures or short footers from leaking into body text,
+    and avoids misclassifying date lines ('1 January, 1908.') in body font as footnotes.
     Returns (filtered_body_block_or_None, list_of_footnote_dicts).
     """
     lines = block.get("lines", [])
@@ -781,7 +929,7 @@ def extract_block_footnotes(
         spans = l.get("spans", [])
         if not spans:
             continue
-        line_t = clean_pdf_text_artifacts("".join(s["text"] for s in spans)).strip()
+        line_t = clean_pdf_text_artifacts("".join(s["text"] for s in spans), pua_map).strip()
         if not line_t:
             continue
 
@@ -791,8 +939,14 @@ def extract_block_footnotes(
         matched = _match_footnote_start(line_t)
         is_fn_start = False
         if matched is not None:
-            if sz < dominant_size - 0.7 or y > (page_height * 0.60):
+            marker_cand, body_cand = matched
+            is_smaller = sz < dominant_size - 0.7
+            if is_smaller:
                 is_fn_start = True
+            elif y > (page_height * 0.60):
+                # At full body size, guard against date continuations like "1 January, 1908."
+                if not (marker_cand.isdigit() and DATE_MONTH_AFTER_NUM_RE.match(body_cand)):
+                    is_fn_start = True
 
         if is_fn_start and matched is not None:
             _flush_fn()
@@ -826,6 +980,27 @@ def extract_block_footnotes(
     return new_b, footnotes
 
 
+def _render_pdf_content_image(page: pymupdf.Page, bbox: Tuple[float, float, float, float], max_width: int = 1400) -> Optional[bytes]:
+    """Clips and optimizes a genuine embedded illustration/photograph from a PDF page as JPEG."""
+    try:
+        rect = pymupdf.Rect(bbox) & page.rect
+        if rect.width < 60 or rect.height < 60:
+            return None
+        zoom = min(2.5, max(1.8, 900.0 / max(rect.width, 1.0)))
+        pix = page.get_pixmap(clip=rect, matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        if pix.width < 80 or pix.height < 80:
+            return None
+        pil_img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        if pil_img.width > max_width:
+            ratio = max_width / float(pil_img.width)
+            pil_img = pil_img.resize((max_width, int(pil_img.height * ratio)), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        pil_img.save(buf, format="JPEG", quality=86, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
 def extract_page_elements(
     page: pymupdf.Page,
     col_mode: str = "auto",
@@ -834,9 +1009,12 @@ def extract_page_elements(
     top_margin: Optional[float] = None,
     bottom_margin: Optional[float] = None,
     page_num: int = 1,
+    pua_map: Optional[Dict[str, str]] = None,
+    image_collector: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
-    Extracts page text blocks in natural reading order:
+    Extracts page text blocks (and real non-OCR content images when `image_collector` is given)
+    in natural reading order:
     - Excludes running headers and bottom margin page numbers using proportional margins.
     - Reads 2-column pages strictly column by column (left column first, then right column).
     - Separates detected numeric and symbol footnotes out of the narrative flow,
@@ -856,8 +1034,9 @@ def extract_page_elements(
     text_dict = page.get_text("dict")
     raw_blocks = text_dict.get("blocks", [])
 
-    # 1. Filter to text blocks inside the active page margins
+    # 1. Filter to text blocks inside the active page margins (and collect line boxes for OCR-scan detection)
     in_margin_blocks = []
+    text_line_centers: List[Tuple[float, float, int]] = []
     for b in raw_blocks:
         if b.get("type") != 0:
             continue
@@ -865,6 +1044,57 @@ def extract_page_elements(
         if bbox[3] <= t_margin or bbox[1] >= b_margin:
             continue
         in_margin_blocks.append(b)
+        if image_collector is not None:
+            for l in b.get("lines", []):
+                lb = l.get("bbox", bbox)
+                lt = "".join(s.get("text", "") for s in l.get("spans", [])).strip()
+                if lt:
+                    text_line_centers.append(((lb[0] + lb[2]) / 2.0, (lb[1] + lb[3]) / 2.0, len(lt)))
+
+    # 1.1 Optionally extract genuine content illustrations/photographs (skipping OCR full-page scan layers)
+    if image_collector is not None:
+        for b in raw_blocks:
+            if b.get("type") != 1:
+                continue
+            bbox = b.get("bbox", (0, 0, 0, 0))
+            if bbox[3] <= t_margin or bbox[1] >= b_margin:
+                continue
+            bw = bbox[2] - bbox[0]
+            bh = bbox[3] - bbox[1]
+            if bw < 60 or bh < 60:
+                continue
+            # Reject OCR scan backgrounds where body text overlaps inside the image rectangle
+            overlapping_chars = sum(
+                nchars
+                for (cx, cy, nchars) in text_line_centers
+                if bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]
+            )
+            if overlapping_chars >= 40:
+                continue
+            img_bytes = _render_pdf_content_image(page, bbox)
+            if not img_bytes:
+                continue
+            img_idx = len(image_collector) + 1
+            item_id = f"pdf_img_{img_idx:03d}"
+            filename = f"{item_id}.jpg"
+            rel_path = f"images/{filename}"
+            image_collector.append(
+                {
+                    "id": item_id,
+                    "filename": filename,
+                    "rel_path": rel_path,
+                    "content": img_bytes,
+                    "media_type": "image/jpeg",
+                }
+            )
+            in_margin_blocks.append(
+                {
+                    "type": 1,
+                    "bbox": bbox,
+                    "_is_content_image": True,
+                    "rel_path": rel_path,
+                }
+            )
 
     # 2. Group blocks into ordered column sections before footnote extraction
     # so footnotes split across consecutive PyMuPDF blocks in the same column stay joined.
@@ -911,18 +1141,22 @@ def extract_page_elements(
         active_fn_y1: float = -1.0
 
         for b in section:
+            if b.get("_is_content_image"):
+                active_fn = None
+                active_fn_y1 = -1.0
+                ordered_body_blocks.append(b)
+                continue
+
             # Check if this entire block continues an active footnote from the previous block
             if active_fn is not None:
                 b_lines = b.get("lines", [])
                 first_line = b_lines[0] if b_lines else None
                 if first_line:
                     first_txt = clean_pdf_text_artifacts(
-                        "".join(s["text"] for s in first_line.get("spans", []))
+                        "".join(s["text"] for s in first_line.get("spans", [])), pua_map
                     ).strip()
                     first_sz = _line_dominant_size(first_line, dominant_size)
                     gap = b["bbox"][1] - active_fn_y1
-                    # Continuation block: immediately below active footnote, smaller font,
-                    # and does not start a new footnote marker of its own
                     if (
                         first_txt
                         and _match_footnote_start(first_txt) is None
@@ -934,7 +1168,7 @@ def extract_page_elements(
                         still_fn = True
                         for l in b_lines:
                             lt = clean_pdf_text_artifacts(
-                                "".join(s["text"] for s in l.get("spans", []))
+                                "".join(s["text"] for s in l.get("spans", [])), pua_map
                             ).strip()
                             if not lt:
                                 continue
@@ -961,6 +1195,7 @@ def extract_page_elements(
                 dominant_size=dominant_size,
                 page_height=page_h,
                 page_num=page_num,
+                pua_map=pua_map,
             )
             if b_fns:
                 page_footnotes.extend(b_fns)
@@ -1041,12 +1276,41 @@ def _reassemble_blocks_with_pages(lines_raw: List[Dict[str, Any]]) -> List[Dict[
     total = len(lines_raw)
     while idx < total:
         line_obj = lines_raw[idx]
+        page_num = line_obj.get("page")
+
+        # 0. Explicit inline image block
+        if line_obj.get("is_image"):
+            _flush_para()
+            blocks.append(
+                {
+                    "type": "image",
+                    "rel_path": line_obj["rel_path"],
+                    "text": "",
+                    "pages": {page_num} if page_num is not None else set(),
+                }
+            )
+            prev_line_obj = line_obj
+            idx += 1
+            continue
+
+        # 0.1 Explicit subheading emitted by PDF TOC segmentation
+        if line_obj.get("is_toc_subheading"):
+            _flush_para()
+            blocks.append(
+                {
+                    "type": "subtitle",
+                    "text": line_obj["text"].strip(),
+                    "pages": {page_num} if page_num is not None else set(),
+                }
+            )
+            prev_line_obj = line_obj
+            idx += 1
+            continue
+
         text = clean_pdf_text_artifacts(line_obj["text"]).strip()
         if not text:
             idx += 1
             continue
-
-        page_num = line_obj.get("page")
 
         # 1. Centered ALL-CAPS multi-line section subheading
         if _is_centered_allcaps_heading(line_obj, text):
@@ -1373,15 +1637,178 @@ def _bbox_matches_any(bbox: Tuple[float, float, float, float], targets: List[Tup
     return False
 
 
+def _normalize_heading_match(text: str) -> str:
+    """Normalizes a heading string for fuzzy matching against embedded PDF TOC entries."""
+    return re.sub(r"[^a-z0-9áéíóúñ]+", " ", (text or "").lower()).strip()
+
+
+def _segment_with_pdf_toc(
+    toc_entries: List[Tuple[int, str, int]],
+    raw_document_lines: List[Dict[str, Any]],
+    dominant_size: float,
+    make_chapter_entry,
+) -> List[Dict[str, Any]]:
+    """
+    Segments extracted document lines using the PDF's embedded hierarchical TOC (`doc.get_toc()`).
+    Matches each TOC entry to its heading line(s) on the target page (supporting multi-line
+    wrapped headings), tracks top-level Part banners, keeps same-page sub-sections under a
+    parent chapter as <h2> subtitles, and avoids duplicating heading text in chapter bodies.
+    """
+    if not toc_entries or not raw_document_lines:
+        return []
+
+    # Build quick index: page_num -> list of indices in raw_document_lines
+    page_to_idxs: Dict[int, List[int]] = {}
+    for idx, lo in enumerate(raw_document_lines):
+        p = lo.get("page")
+        if p is not None:
+            page_to_idxs.setdefault(p, []).append(idx)
+
+    # Plan TOC boundaries in order: (start_line_idx, consume_end_idx, kind, title)
+    events: List[Tuple[int, int, str, str]] = []
+    cursor = 0
+    last_non_part_chapter_page: Optional[int] = None
+
+    for entry_i, (lvl, title, pg) in enumerate(toc_entries):
+        is_part = lvl == 1 and bool(PART_REGEX.match(title))
+        # Treat level>=2 entries that share the exact same page as a non-Part parent/sibling
+        # as in-chapter <h2> subheadings so we don't create tiny 3-line XHTML files.
+        next_is_same_page_l2 = (
+            is_part
+            and entry_i + 1 < len(toc_entries)
+            and toc_entries[entry_i + 1][0] >= 2
+            and toc_entries[entry_i + 1][2] == pg
+        )
+        if is_part and next_is_same_page_l2:
+            kind = "part"
+        elif lvl >= 2 and last_non_part_chapter_page == pg:
+            kind = "subheading"
+        else:
+            kind = "chapter"
+            if not is_part:
+                last_non_part_chapter_page = pg
+
+        norm_target = _normalize_heading_match(title)
+        matched_start: Optional[int] = None
+        matched_end: Optional[int] = None
+
+        # Search target page (and +/-1 page fallback) from cursor forward
+        search_pages = [pg, pg + 1, pg - 1]
+        for sp in search_pages:
+            cand_idxs = [i for i in page_to_idxs.get(sp, []) if i >= cursor]
+            if not cand_idxs:
+                continue
+            for pos, i in enumerate(cand_idxs):
+                lo = raw_document_lines[i]
+                if lo.get("is_image"):
+                    continue
+                # Try 1-, 2-, and 3-line combinations (for wrapped chapter titles)
+                combined_parts = []
+                for span_len in range(1, 4):
+                    if pos + span_len - 1 >= len(cand_idxs):
+                        break
+                    j = cand_idxs[pos + span_len - 1]
+                    if raw_document_lines[j].get("is_image"):
+                        break
+                    combined_parts.append(raw_document_lines[j]["text"].strip())
+                    joined = _join_dehyphenated_lines(combined_parts)
+                    norm_cand = _normalize_heading_match(joined)
+                    if not norm_cand:
+                        continue
+                    is_exact = norm_cand == norm_target
+                    is_prefix = (
+                        len(norm_target) >= 8
+                        and (norm_cand.startswith(norm_target) or norm_target.startswith(norm_cand))
+                        and abs(len(norm_cand) - len(norm_target)) <= 6
+                        and lo.get("size", dominant_size) >= dominant_size * 1.15
+                    )
+                    if is_exact or is_prefix:
+                        matched_start = i
+                        matched_end = j + 1
+                        break
+                if matched_start is not None:
+                    break
+            if matched_start is not None:
+                break
+
+        if matched_start is None:
+            # Fallback: anchor at the first line of `pg` at or after cursor
+            cand_idxs = [i for i in page_to_idxs.get(pg, []) if i >= cursor]
+            if cand_idxs:
+                matched_start = cand_idxs[0]
+                matched_end = matched_start
+            else:
+                continue
+
+        events.append((matched_start, matched_end if matched_end is not None else matched_start, kind, title))
+        cursor = max(cursor, matched_end if matched_end is not None else matched_start)
+
+    if not events:
+        return []
+
+    chapters: List[Dict[str, Any]] = []
+    chap_counter = 1
+    current_part = ""
+    current_title = ""
+    current_lines: List[Dict[str, Any]] = []
+
+    def _flush_chap():
+        nonlocal chap_counter, current_lines
+        if current_title and current_lines:
+            chapters.append(
+                make_chapter_entry(
+                    f"chap_{chap_counter:03d}",
+                    current_title,
+                    current_part,
+                    current_lines,
+                )
+            )
+            chap_counter += 1
+        current_lines = []
+
+    # Walk events and slice raw_document_lines cleanly between boundaries
+    for ev_i, (ev_start, ev_end, kind, ev_title) in enumerate(events):
+        next_start = events[ev_i + 1][0] if ev_i + 1 < len(events) else len(raw_document_lines)
+        body_slice = raw_document_lines[ev_end:next_start]
+
+        if kind == "part":
+            _flush_chap()
+            current_part = ev_title
+            current_title = ""
+            # Preserve any stray intro text on the Part page before the first chapter
+            if body_slice:
+                current_lines.extend(body_slice)
+        elif kind == "subheading":
+            if current_title:
+                sub_page = raw_document_lines[ev_start].get("page") if ev_start < len(raw_document_lines) else None
+                current_lines.append({"text": ev_title, "is_toc_subheading": True, "page": sub_page})
+                current_lines.extend(body_slice)
+            else:
+                current_title = ev_title
+                current_lines.extend(body_slice)
+        else:  # chapter
+            _flush_chap()
+            if PART_REGEX.match(ev_title):
+                current_part = ev_title
+            elif ev_title.lower() in ("bibliography", "appendix", "index", "notes", "list of illustrations", "explanatory notes"):
+                current_part = ""
+            current_title = ev_title
+            current_lines = list(body_slice)
+
+    _flush_chap()
+    return chapters
+
+
 def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, Any]:
     """
     End-to-end PDF analysis and extraction pipeline:
+    - Repairs Private Use Area (PUA) ligature glyphs (e.g. 'Th') and standard Unicode ligatures.
     - Extracts title and author prioritizing PDF content & embedded metadata over filename.
-    - Handles front-matter credits pages and skips printed TOC pages.
+    - Detects real graphic covers, harvests multi-page credits, and skips printed TOC pages.
+    - Uses embedded PDF outline (`doc.get_toc()`) for accurate chapter segmentation when available.
+    - Extracts non-OCR embedded content images/photographs with captions into <figure> tags.
     - Computes adaptive proportional margins and per-column indentation baselines.
-    - Extracts text in natural reading order with de-hyphenation.
     - Isolates and links numeric and symbol (*, **, †, ‡) footnotes per page/chapter scope.
-    - Segments content into navigable chapters and subheadings with Part awareness.
     """
     path_obj = Path(pdf_path)
     if not path_obj.exists():
@@ -1390,13 +1817,16 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
     with pymupdf.open(str(path_obj)) as doc:
         total_pages = len(doc)
 
+        # 0. Detect Private Use Area (PUA) ligature substitutions (e.g. \ue053 -> 'Th')
+        pua_map = detect_pua_ligature_map(doc)
+
         # 1. Inspect embedded PDF metadata vs filename fallback
         meta = doc.metadata or {}
-        raw_title = (meta.get("title") or "").strip()
-        raw_author = (meta.get("author") or "").strip()
+        raw_title = clean_pdf_text_artifacts((meta.get("title") or "").strip(), pua_map)
+        raw_author = clean_pdf_text_artifacts((meta.get("author") or "").strip(), pua_map)
 
         clean_meta_title = _strip_archive_suffixes(
-            _strip_balanced_parens(clean_pdf_text_artifacts(raw_title), _is_junk_or_pub_parenthetical)
+            _strip_balanced_parens(raw_title, _is_junk_or_pub_parenthetical)
         )
         clean_meta_title = re.sub(r"\.pdf$", "", clean_meta_title, flags=re.IGNORECASE).strip()
         has_embedded_title = bool(
@@ -1406,8 +1836,24 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         title, author = clean_title_and_author(raw_title, raw_author, filename=path_obj.name)
         has_content_title = has_embedded_title
 
-        # 1.1 Inspect first page for a real graphic cover page or a dedicated title/credits page
-        edition_info = ""
+        # 1.1 Parse embedded PDF Table of Contents if present
+        raw_toc = doc.get_toc() or []
+        clean_toc_entries: List[Tuple[int, str, int]] = []
+        for entry in raw_toc:
+            if len(entry) < 3:
+                continue
+            lvl, raw_t, pg = int(entry[0]), str(entry[1]), int(entry[2])
+            clean_t = clean_pdf_text_artifacts(raw_t, pua_map).strip()
+            if not clean_t or not (1 <= pg <= total_pages):
+                continue
+            if clean_t.lower() in _TOC_SKIP_TITLES:
+                continue
+            clean_toc_entries.append((lvl, clean_t, pg))
+
+        use_embedded_toc = len(clean_toc_entries) >= 3
+
+        # 1.2 Inspect opening pages for real graphic cover, publisher credits, and printed TOC
+        edition_parts: List[str] = []
         cover_image_bytes: Optional[bytes] = None
         cover_is_full = False
         start_pno = 0
@@ -1419,8 +1865,14 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 cover_is_full = True
                 start_pno = 1
 
-        if start_pno < total_pages and is_title_credits_page(doc[start_pno]):
-            p1_title, p1_author, p1_credits = extract_p1_info(doc[start_pno])
+        # Harvest opening title/credits pages (supports 1 or 2 consecutive front-matter credits pages)
+        front_scan_limit = min(start_pno + 4, total_pages)
+        if use_embedded_toc:
+            first_toc_pno = clean_toc_entries[0][2] - 1
+            front_scan_limit = min(front_scan_limit, first_toc_pno)
+
+        while start_pno < front_scan_limit and is_title_credits_page(doc[start_pno], pua_map):
+            p1_title, p1_author, p1_credits = extract_p1_info(doc[start_pno], pua_map)
             if p1_title:
                 has_content_title = True
                 if not has_embedded_title or len(title) >= len(p1_title):
@@ -1431,20 +1883,30 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 _, cleaned_p1_a = clean_title_and_author(title, p1_author, filename=path_obj.name)
                 if cleaned_p1_a:
                     author = cleaned_p1_a
-            edition_info = p1_credits
+            if p1_credits:
+                edition_parts.append(p1_credits)
             start_pno += 1
 
-        # 1.2 Skip printed table-of-contents pages from the narrative body
-        while start_pno < min(5, total_pages) and is_printed_toc_page(doc[start_pno]):
-            start_pno += 1
+        edition_info = "".join(edition_parts)
 
-        # 2. Sample pages to identify dominant font, font size, and column layout
-        sample_pages = min(15, total_pages - start_pno) if total_pages > start_pno else 1
+        # Skip printed table-of-contents pages from the narrative body
+        if use_embedded_toc:
+            first_toc_pno = clean_toc_entries[0][2] - 1
+            if first_toc_pno > start_pno:
+                start_pno = first_toc_pno
+        else:
+            while start_pno < min(10, total_pages) and is_printed_toc_page(doc[start_pno], pua_map):
+                start_pno += 1
+
+        # 2. Sample pages across the narrative body to identify dominant font, size, and columns
+        narrative_pages = max(1, total_pages - start_pno)
+        sample_step = max(1, narrative_pages // 25)
+        sample_pnos = list(range(start_pno, total_pages, sample_step))[:25]
         fonts_counter: Dict[str, int] = {}
         sizes_counter: Dict[float, int] = {}
         col_detections: List[int] = []
 
-        for pno in range(start_pno, min(start_pno + sample_pages, total_pages)):
+        for pno in sample_pnos:
             page = doc[pno]
             cols, _ = detect_page_columns(page)
             col_detections.append(cols)
@@ -1477,18 +1939,17 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 doc[start_pno], dominant_size=dominant_size
             )
             if vis_title and not PART_REGEX.match(vis_title):
-                title = vis_title
-                # Consume opening visual title lines unless they are explicit chapter headings
-                # (so multi-chapter books without metadata keep their Chapter 1 heading intact)
-                if not HEADING_REGEX.search(vis_title):
+                title = clean_pdf_text_artifacts(vis_title, pua_map)
+                if not HEADING_REGEX.search(title):
                     consumed_title_bboxes = vis_bboxes
             if vis_author and author == "Unknown Author":
-                author = vis_author
+                author = clean_pdf_text_artifacts(vis_author, pua_map)
 
-        # 3. Extract narrative pages with per-column margin & centering metadata
+        # 3. Extract narrative pages (text lines + embedded content illustrations)
         raw_document_lines: List[Dict[str, Any]] = []
         all_footnotes: List[Dict[str, Any]] = []
         page_footnotes_map: Dict[int, List[Dict[str, Any]]] = {}
+        extracted_images: List[Dict[str, Any]] = []
 
         for pno in range(start_pno, total_pages):
             page = doc[pno]
@@ -1501,6 +1962,8 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 dominant_font=dominant_font,
                 dominant_size=dominant_size,
                 page_num=p_num,
+                pua_map=pua_map,
+                image_collector=extracted_images,
             )
 
             page_footnotes_map[p_num] = page_fns
@@ -1510,6 +1973,8 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             col_x0s: Dict[int, List[float]] = {}
             col_x1s: Dict[int, List[float]] = {}
             for b in ordered_blocks:
+                if b.get("_is_content_image"):
+                    continue
                 c_id = b.get("_col", 0)
                 for line in b.get("lines", []):
                     lbbox = line.get("bbox", (0, 0, 0, 0))
@@ -1519,7 +1984,6 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
 
             col_bounds: Dict[int, Tuple[float, float]] = {}
             for c_id, xs in col_x0s.items():
-                # Mode of left edge (or 25th percentile) gives the true unindented margin
                 counts = Counter(xs)
                 top_val, top_cnt = counts.most_common(1)[0]
                 left_base = float(top_val) if top_cnt >= 2 else float(min(xs))
@@ -1527,6 +1991,21 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 col_bounds[c_id] = (left_base, right_base)
 
             for b in ordered_blocks:
+                if b.get("_is_content_image"):
+                    bbox = b.get("bbox", (0, 0, 0, 0))
+                    raw_document_lines.append(
+                        {
+                            "is_image": True,
+                            "rel_path": b["rel_path"],
+                            "text": "",
+                            "page": p_num,
+                            "col": b.get("_col", 0),
+                            "y0": bbox[1],
+                            "y1": bbox[3],
+                        }
+                    )
+                    continue
+
                 c_id = b.get("_col", 0)
                 col_left_x, col_right_x = col_bounds.get(c_id, (0.0, page_w))
                 col_w = max(col_right_x - col_left_x, page_w * 0.4)
@@ -1542,7 +2021,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                     if pno == start_pno and consumed_title_bboxes and _bbox_matches_any(bbox, consumed_title_bboxes):
                         continue
 
-                    line_text = "".join(s["text"] for s in spans)
+                    line_text = clean_pdf_text_artifacts("".join(s["text"] for s in spans), pua_map)
                     first_span = spans[0]
                     font_name = first_span.get("font", "")
                     font_size = _line_dominant_size(line, dominant_size)
@@ -1575,7 +2054,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
 
     language = detect_pdf_language(raw_document_lines)
 
-    # 4. Segment document into chapters
+    # 4. Segment document into chapters (preferring embedded PDF TOC when available)
     used_footnote_pages: set = set()
 
     def make_chapter_entry(cid: str, ctitle: str, cpart: str, clines: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1594,22 +2073,47 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             "footnotes": cfns,
         }
 
-    chapters = []
-    current_chap_title = ""
-    current_part_title = ""
-    current_chap_lines: List[Dict[str, Any]] = []
-    chap_counter = 1
+    chapters: List[Dict[str, Any]] = []
+    if use_embedded_toc:
+        chapters = _segment_with_pdf_toc(
+            clean_toc_entries, raw_document_lines, dominant_size, make_chapter_entry
+        )
 
-    for line_obj in raw_document_lines:
-        t = line_obj["text"].strip()
-        f = line_obj["font"]
-        sz = line_obj["size"]
+    if not chapters:
+        current_chap_title = ""
+        current_part_title = ""
+        current_chap_lines: List[Dict[str, Any]] = []
+        chap_counter = 1
 
-        if is_heading_line(t, f, sz, dominant_size):
-            clean_head = clean_pdf_text_artifacts(t).strip()
+        for line_obj in raw_document_lines:
+            if line_obj.get("is_image"):
+                current_chap_lines.append(line_obj)
+                continue
+            t = line_obj["text"].strip()
+            f = line_obj["font"]
+            sz = line_obj["size"]
 
-            # Top-level Part banner (e.g., "PART ONE. PHILOSOPHY")
-            if PART_REGEX.match(clean_head):
+            if is_heading_line(t, f, sz, dominant_size):
+                clean_head = clean_pdf_text_artifacts(t, pua_map).strip()
+
+                # Top-level Part banner (e.g., "PART ONE. PHILOSOPHY")
+                if PART_REGEX.match(clean_head):
+                    if current_chap_lines:
+                        if current_chap_title:
+                            chapters.append(
+                                make_chapter_entry(
+                                    f"chap_{chap_counter:02d}",
+                                    current_chap_title,
+                                    current_part_title,
+                                    current_chap_lines,
+                                )
+                            )
+                            chap_counter += 1
+                        current_chap_lines = []
+                    current_part_title = clean_head
+                    current_chap_title = ""
+                    continue
+
                 if current_chap_lines:
                     if current_chap_title:
                         chapters.append(
@@ -1621,64 +2125,48 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                             )
                         )
                         chap_counter += 1
-                    current_chap_lines = []
-                current_part_title = clean_head
-                current_chap_title = ""
-                continue
-
-            if current_chap_lines:
-                if current_chap_title:
-                    chapters.append(
-                        make_chapter_entry(
-                            f"chap_{chap_counter:02d}",
-                            current_chap_title,
-                            current_part_title,
-                            current_chap_lines,
-                        )
-                    )
-                    chap_counter += 1
-                else:
-                    check_paras = reassemble_lines_and_dehyphenate(current_chap_lines)
-                    if check_paras and len(" ".join(check_paras).strip()) > 120:
-                        chapters.append(
-                            make_chapter_entry(
-                                f"chap_{chap_counter:02d}",
-                                "Prologue",
-                                current_part_title,
-                                current_chap_lines,
+                    else:
+                        check_paras = reassemble_lines_and_dehyphenate(current_chap_lines)
+                        if check_paras and len(" ".join(check_paras).strip()) > 120:
+                            chapters.append(
+                                make_chapter_entry(
+                                    f"chap_{chap_counter:02d}",
+                                    "Prologue",
+                                    current_part_title,
+                                    current_chap_lines,
+                                )
                             )
-                        )
-                        chap_counter += 1
-                current_chap_lines = []
+                            chap_counter += 1
+                    current_chap_lines = []
 
-            current_chap_title = clean_head
-        else:
-            current_chap_lines.append(line_obj)
+                current_chap_title = clean_head
+            else:
+                current_chap_lines.append(line_obj)
 
-    if current_chap_lines:
-        if current_chap_title:
-            trailing_title = current_chap_title
-        elif not chapters:
-            # Single-essay / standalone section PDF: use the document's own title
-            trailing_title = title
-        elif current_part_title:
-            trailing_title = current_part_title
-        else:
-            trailing_title = title
+        if current_chap_lines:
+            if current_chap_title:
+                trailing_title = current_chap_title
+            elif not chapters:
+                trailing_title = title
+            elif current_part_title:
+                trailing_title = current_part_title
+            else:
+                trailing_title = title
 
-        chapters.append(
-            make_chapter_entry(
-                f"chap_{chap_counter:02d}",
-                trailing_title,
-                current_part_title,
-                current_chap_lines,
+            chapters.append(
+                make_chapter_entry(
+                    f"chap_{chap_counter:02d}",
+                    trailing_title,
+                    current_part_title,
+                    current_chap_lines,
+                )
             )
-        )
 
     if not chapters:
         chapters.append(make_chapter_entry("chap_01", title, "", raw_document_lines))
 
-    # 5. Format chapter XHTML bodies and link footnotes
+    # 5. Format chapter XHTML bodies (with inline <figure> images and linked footnotes)
+    caption_re = re.compile(r"^(?:\d{1,3}\.\s+|(?:Fig(?:ure)?|Plate|Photo|Illustration)\s*\d*[\.:]\s*)", re.I)
     structured_chapters = []
     total_footnotes_linked = 0
 
@@ -1687,11 +2175,31 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         chap_fns = _assign_chapter_footnote_uids(chap.get("footnotes", []))
         chap_linked_refs: set = set()
         need_no_indent = True
+        chap_blocks = chap["blocks"]
+        b_idx = 0
 
-        for b_idx, blk in enumerate(chap["blocks"]):
+        while b_idx < len(chap_blocks):
+            blk = chap_blocks[b_idx]
             b_type = blk["type"]
             b_text = blk["text"]
             b_pages = blk.get("pages") or set()
+
+            if b_type == "image":
+                rel_path = html_escape(blk["rel_path"], quote=True)
+                caption_html = ""
+                alt_text = ""
+                # Pair immediately following short numbered caption with the figure
+                if b_idx + 1 < len(chap_blocks) and chap_blocks[b_idx + 1]["type"] == "p":
+                    cand_cap = chap_blocks[b_idx + 1]["text"].strip()
+                    if len(cand_cap) <= 240 and caption_re.match(cand_cap):
+                        safe_cap = html_escape(cand_cap, quote=False)
+                        alt_text = html_escape(cand_cap, quote=True)
+                        caption_html = f"\n  <figcaption>{safe_cap}</figcaption>"
+                        b_idx += 1
+                paras_html.append(f'<figure>\n  <img src="{rel_path}" alt="{alt_text}" />{caption_html}\n</figure>')
+                need_no_indent = True
+                b_idx += 1
+                continue
 
             if b_type == "subtitle":
                 escaped_sub = html_escape(b_text, quote=False)
@@ -1700,11 +2208,13 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 )
                 paras_html.append(f'<h2 class="section-subtitle">{linked_sub}</h2>')
                 need_no_indent = True
+                b_idx += 1
                 continue
 
             if b_type == "asterism":
                 paras_html.append('<p class="asterism">* * *</p>')
                 need_no_indent = True
+                b_idx += 1
                 continue
 
             escaped_p = html_escape(b_text, quote=False)
@@ -1723,6 +2233,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 p_class = ""
 
             paras_html.append(f"<p{p_class}>{linked_p}</p>")
+            b_idx += 1
 
         total_footnotes_linked += len(chap_fns)
 
@@ -1739,9 +2250,9 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             }
         )
 
-    # Append any unassigned residual footnotes to the final chapter
+    # Append any unassigned residual footnotes only when not using structured multi-part TOC
     residual_fns = [fn for fn in all_footnotes if fn.get("page") not in used_footnote_pages]
-    if residual_fns and structured_chapters:
+    if residual_fns and structured_chapters and not use_embedded_toc:
         assigned_res = _assign_chapter_footnote_uids(residual_fns)
         residual_html = build_footnotes_section_html(assigned_res)
         structured_chapters[-1]["html_body"] += residual_html
@@ -1758,6 +2269,8 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         "dominant_cols": dominant_cols,
         "chapters_count": len(structured_chapters),
         "total_footnotes": total_footnotes_linked,
+        "images": extracted_images,
+        "images_count": len(extracted_images),
         "chapters": structured_chapters,
         "cover_image_bytes": cover_image_bytes,
         "cover_is_full": cover_is_full,
