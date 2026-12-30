@@ -327,6 +327,62 @@ class KindleToolboxCLITests(unittest.TestCase):
                 self.assertIn("Part One: Origins", nav_xml)
                 self.assertIn("First Chapter", nav_xml)
 
+    def test_drop_caps_wrapped_headings_and_running_header_author(self):
+        from core.pdf_to_epub import extract_structured_pdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "1-bolivia-essay.pdf"
+            doc = pymupdf.open()
+
+            # Page 1: Opening centered ALL-CAPS title, running header with author, Chapter I with drop cap 'E'
+            p1 = doc.new_page(width=595, height=842)
+            p1.insert_text((36, 30), "Guillermo Lora", fontsize=12)
+            p1.insert_text((340, 30), "Bolivia: historia", fontsize=12)
+            p1.insert_text((170, 75), "BOLIVIA: EVOLUCIÓN POLÍTICA", fontsize=18, fontname="hebo")
+            p1.insert_text((230, 98), "DE 1943 A 1946", fontsize=18, fontname="hebo")
+            p1.insert_text((36, 140), "I. Vistazo inicial", fontsize=18, fontname="hebo")
+            p1.insert_text((36, 205), "E", fontsize=50)
+            p1.insert_text((70, 178), "ste período histórico comienza con grandes cambios.", fontsize=18)
+            p1.insert_text((70, 200), "Aquí continúa el primer párrafo sin romperse.", fontsize=18)
+            p1.insert_text((36, 222), "Tercera línea alineada al margen izquierdo.", fontsize=18)
+
+            # Page 2: Chapter II with drop cap 'A ' (trailing space) and running header
+            p2 = doc.new_page(width=595, height=842)
+            p2.insert_text((36, 30), "Guillermo Lora", fontsize=12)
+            p2.insert_text((340, 30), "Bolivia: historia", fontsize=12)
+            p2.insert_text((36, 95), "II. Acerca de la Federación Sindical de", fontsize=18, fontname="hebo")
+            p2.insert_text((36, 117), "Trabajadores Mineros de Bolivia", fontsize=18, fontname="hebo")
+            p2.insert_text((36, 175), "A ", fontsize=50)
+            p2.insert_text((76, 148), "un año de la masacre el movimiento sindical creció.", fontsize=18)
+            p2.insert_text((76, 170), "Segunda línea junto a la letra capital.", fontsize=18)
+
+            # Page 3: Extra running header occurrence so author repeats >= 3 times
+            p3 = doc.new_page(width=595, height=842)
+            p3.insert_text((36, 30), "Guillermo Lora", fontsize=12)
+            p3.insert_text((340, 30), "Bolivia: historia", fontsize=12)
+            p3.insert_text((36, 100), "Párrafo final de cierre del ensayo político.", fontsize=18)
+
+            doc.save(str(pdf_path))
+            doc.close()
+
+            data = extract_structured_pdf(str(pdf_path))
+            self.assertEqual(data["title"], "BOLIVIA: EVOLUCIÓN POLÍTICA DE 1943 A 1946")
+            self.assertEqual(data["author"], "Guillermo Lora")
+            self.assertEqual(data["chapters_count"], 2)
+            self.assertEqual(data["chapters"][0]["title"], "I. Vistazo inicial")
+            self.assertEqual(
+                data["chapters"][1]["title"],
+                "II. Acerca de la Federación Sindical de Trabajadores Mineros de Bolivia",
+            )
+            # Drop cap 'E' merged cleanly without space and without splitting paragraph after period
+            self.assertIn(
+                "Este período histórico comienza con grandes cambios. Aquí continúa el primer párrafo sin romperse.",
+                data["chapters"][0]["html_body"],
+            )
+            # Drop cap 'A ' preserves its explicit space
+            self.assertIn("A un año de la masacre", data["chapters"][1]["html_body"])
+            self.assertNotIn("Trabajadores Mineros de Bolivia A", data["chapters"][1]["html_body"])
+
 
 if __name__ == "__main__":
     unittest.main()

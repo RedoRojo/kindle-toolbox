@@ -689,12 +689,20 @@ def extract_opening_visual_title(
     def _is_isolated_number(s: str) -> bool:
         return bool(re.match(r"^(?:\d{1,3}|[IVXLCDM]{1,6})\.?$", s.strip()))
 
-    # 1. Prefer lines with a distinctly larger font size than body text
+    def _is_single_char_drop_cap(s: str) -> bool:
+        st = s.strip()
+        alpha = [ch for ch in st if ch.isalpha()]
+        return len(alpha) <= 1 and len(st) <= 2
+
+    # 1. Prefer lines with a distinctly larger font size than body text (excluding single-letter drop caps)
     min_title_size = max(dominant_size + 2.2, dominant_size * 1.20)
     large_idxs = [
         idx
         for idx, c in enumerate(candidates)
-        if c["size"] >= min_title_size and not _is_isolated_number(c["text"]) and len(c["text"]) <= 120
+        if c["size"] >= min_title_size
+        and not _is_isolated_number(c["text"])
+        and not _is_single_char_drop_cap(c["text"])
+        and len(c["text"]) <= 120
     ]
 
     title_lines: List[Dict[str, Any]] = []
@@ -712,6 +720,7 @@ def extract_opening_visual_title(
                 abs(c["size"] - base_sz) <= 1.8
                 and gap <= base_sz * 1.8
                 and not _is_isolated_number(c["text"])
+                and not _is_single_char_drop_cap(c["text"])
                 and len(c["text"]) <= 120
             ):
                 title_lines.append(c)
@@ -721,12 +730,13 @@ def extract_opening_visual_title(
     else:
         # 2. Fallback: centered ALL-CAPS title at the very top of the opening page
         for c in candidates:
-            if _is_isolated_number(c["text"]):
+            if _is_isolated_number(c["text"]) or _is_single_char_drop_cap(c["text"]):
                 continue
             x0, _y0, x1, _y1 = c["bbox"]
             is_centered = abs(((x0 + x1) / 2.0) - (page_w / 2.0)) < page_w * 0.12 and (x1 - x0) < page_w * 0.85
             alpha = [ch for ch in c["text"] if ch.isalpha()]
-            if is_centered and len(alpha) >= 4 and c["text"] == c["text"].upper() and not c["text"].endswith("."):
+            min_alpha = 2 if title_lines else 4
+            if is_centered and len(alpha) >= min_alpha and c["text"] == c["text"].upper() and not c["text"].endswith("."):
                 if not title_lines or (c["bbox"][1] - title_lines[-1]["bbox"][3]) <= dominant_size * 1.8:
                     title_lines.append(c)
                 else:
@@ -1446,7 +1456,191 @@ def reassemble_lines_and_dehyphenate(lines_raw: List[Dict[str, Any]]) -> List[st
     return result
 
 
-def is_heading_line(line_text: str, font_name: str, font_size: float, dominant_size: float) -> bool:
+def _line_is_bold(line: Dict[str, Any]) -> bool:
+    """Returns True if the majority of non-space characters in a PyMuPDF line are bold."""
+    bold_chars = 0
+    total_chars = 0
+    for s in line.get("spans", []):
+        txt = s.get("text", "").strip()
+        if not txt:
+            continue
+        n = len(txt)
+        total_chars += n
+        font_low = (s.get("font") or "").lower()
+        if "bold" in font_low or bool(s.get("flags", 0) & 16):
+            bold_chars += n
+    return total_chars > 0 and (bold_chars / total_chars) >= 0.5
+
+
+def _infer_author_from_running_headers(
+    doc: pymupdf.Document,
+    start_pno: int,
+    title: str,
+    pua_map: Optional[Dict[str, str]] = None,
+) -> str:
+    """
+    Fallback author detector when PDF metadata, filename, credits, and opening byline
+    provide no author: inspects repeated top running headers (e.g., 'Guillermo Lora'
+    in the top-left header of every page).
+    """
+    total = len(doc)
+    narrative_pages = max(0, total - start_pno)
+    if narrative_pages < 2:
+        return ""
+
+    step = max(1, narrative_pages // 15)
+    sample_pnos = list(range(start_pno, total, step))[:15]
+    header_counts: Counter = Counter()
+
+    for pno in sample_pnos:
+        page = doc[pno]
+        t_margin, _ = _resolve_page_margins(page)
+        seen_on_page = set()
+        td = page.get_text("dict")
+        for b in td.get("blocks", []):
+            if b.get("type") != 0:
+                continue
+            bbox = b.get("bbox", (0, 0, 0, 0))
+            if bbox[3] > t_margin:
+                continue
+            for l in b.get("lines", []):
+                txt = clean_pdf_text_artifacts(
+                    "".join(s.get("text", "") for s in l.get("spans", [])), pua_map
+                ).strip()
+                if txt and txt not in seen_on_page:
+                    seen_on_page.add(txt)
+                    header_counts[txt] += 1
+
+    min_repeats = 3 if len(sample_pnos) >= 4 else 2
+    norm_title = _normalize_heading_match(title)
+
+    for cand, cnt in header_counts.most_common(10):
+        if cnt < min_repeats:
+            break
+        if not _looks_like_person_name(cand):
+            continue
+        norm_cand = _normalize_heading_match(cand)
+        if not norm_cand or (norm_title and norm_cand in norm_title):
+            continue
+        return cand
+    return ""
+
+
+def _merge_drop_caps_in_page_lines(
+    page_lines: List[Dict[str, Any]],
+    dominant_size: float,
+    col_bounds: Dict[int, Tuple[float, float]],
+    page_w: float,
+) -> List[Dict[str, Any]]:
+    """
+    Detects ornamental drop-cap initial letters (e.g. a 50pt 'E' beside an 18pt opening
+    line 'ste período...') and merges them cleanly back into the first word of the
+    adjacent paragraph:
+    - Preserves an explicit space when the drop-cap span ends with whitespace (e.g. 'A ' + 'un año'
+      -> 'A un año') and joins directly otherwise ('E' + 'ste' -> 'Este', 'H' + 'asta' -> 'Hasta').
+    - Clears false `is_indented` flags on lines wrapping beside the drop-cap box so an early
+      sentence period never splits the opening paragraph.
+    - Works regardless of whether PyMuPDF emits the drop cap before or after the adjacent line.
+    """
+    if len(page_lines) < 2:
+        return page_lines
+
+    consumed_drop_indices: set = set()
+
+    for idx, drop in enumerate(page_lines):
+        if drop.get("is_image") or idx in consumed_drop_indices:
+            continue
+
+        raw_drop = drop.get("raw_text", drop.get("text", ""))
+        stripped_drop = raw_drop.strip()
+        if not stripped_drop or len(stripped_drop) > 2:
+            continue
+
+        alpha_chars = [ch for ch in stripped_drop if ch.isalpha()]
+        if len(alpha_chars) != 1:
+            continue
+
+        drop_sz = drop.get("size", dominant_size)
+        if drop_sz < dominant_size * 1.55:
+            continue
+
+        c_id = drop.get("col", 0)
+        col_left_x, _ = col_bounds.get(c_id, (0.0, page_w))
+        drop_x0 = drop.get("x0", 0.0)
+        drop_x1 = drop.get("x1", drop_x0)
+        drop_y0 = drop.get("y0", 0.0)
+        drop_y1 = drop.get("y1", drop_y0)
+
+        # Drop caps sit at or very close to the column's left margin
+        if drop_x0 > col_left_x + max(18.0, dominant_size * 1.1):
+            continue
+
+        # Find body lines on the same column that wrap to the right of the drop-cap box
+        adjacent_idxs: List[int] = []
+        for cand_idx, cand in enumerate(page_lines):
+            if cand_idx == idx or cand_idx in consumed_drop_indices or cand.get("is_image"):
+                continue
+            if cand.get("col", 0) != c_id:
+                continue
+            cand_sz = cand.get("size", dominant_size)
+            if cand_sz >= drop_sz * 0.75:
+                continue
+            cand_x0 = cand.get("x0", 0.0)
+            cand_y0 = cand.get("y0", 0.0)
+            # Horizontally to the right of the drop cap, vertically overlapping its height
+            if (
+                cand_x0 >= drop_x0 + 6.0
+                and cand_x0 <= drop_x1 + dominant_size * 1.8
+                and cand_y0 >= drop_y0 - dominant_size * 0.6
+                and cand_y0 <= drop_y1 + dominant_size * 0.25
+            ):
+                adjacent_idxs.append(cand_idx)
+
+        if not adjacent_idxs:
+            continue
+
+        # Topmost adjacent line starts the paragraph with this drop cap
+        adjacent_idxs.sort(key=lambda j: (page_lines[j].get("y0", 0.0), page_lines[j].get("x0", 0.0)))
+        first_idx = adjacent_idxs[0]
+        first_line = page_lines[first_idx]
+
+        raw_first = first_line.get("raw_text", first_line.get("text", ""))
+        first_lstrip = raw_first.lstrip()
+        if not first_lstrip:
+            continue
+
+        has_explicit_space = (raw_drop != raw_drop.rstrip()) or (raw_first != first_lstrip)
+        wide_gap_single_word = (
+            (first_line.get("x0", 0.0) - drop_x1) > (dominant_size * 0.55)
+            and alpha_chars[0].upper() in {"A", "I", "O", "Y", "E", "U"}
+        )
+        sep = " " if (has_explicit_space or wide_gap_single_word) else ""
+
+        merged_text = f"{stripped_drop}{sep}{first_lstrip}"
+        first_line["text"] = merged_text
+        first_line["raw_text"] = merged_text
+        first_line["x0"] = drop_x0
+        first_line["is_indented"] = False
+
+        # Any remaining lines shifted right only to wrap around the drop cap are NOT paragraph indents
+        for wrap_idx in adjacent_idxs[1:]:
+            page_lines[wrap_idx]["is_indented"] = False
+
+        consumed_drop_indices.add(idx)
+
+    if not consumed_drop_indices:
+        return page_lines
+
+    return [line for i, line in enumerate(page_lines) if i not in consumed_drop_indices]
+
+
+def is_heading_line(
+    line_text: str,
+    font_name: str,
+    font_size: float,
+    dominant_size: float,
+    is_bold_flag: bool = False,
+) -> bool:
     """Detects whether a line represents a chapter or major part heading."""
     clean_t = clean_pdf_text_artifacts(line_text).strip()
     if not clean_t or len(clean_t) > 95:
@@ -1456,7 +1650,7 @@ def is_heading_line(line_text: str, font_name: str, font_size: float, dominant_s
     if re.search(r"\.{3,}|\…|\.\s*\.\s*\.", clean_t):
         return False
 
-    is_bold = "bold" in font_name.lower() or font_size >= dominant_size + 1.5
+    is_bold = is_bold_flag or "bold" in font_name.lower() or font_size >= dominant_size + 1.5
     if is_bold and HEADING_REGEX.search(clean_t):
         return True
 
@@ -1948,6 +2142,12 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
             if vis_author and author == "Unknown Author":
                 author = clean_pdf_text_artifacts(vis_author, pua_map)
 
+        # 2.2 If author is still unknown, inspect consistent top running headers (e.g. author name on every page)
+        if author == "Unknown Author" and start_pno < total_pages:
+            header_author = _infer_author_from_running_headers(doc, start_pno, title, pua_map)
+            if header_author:
+                author = header_author
+
         # 3. Extract narrative pages (text lines + embedded content illustrations)
         raw_document_lines: List[Dict[str, Any]] = []
         all_footnotes: List[Dict[str, Any]] = []
@@ -1993,16 +2193,19 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 right_base = float(max(col_x1s.get(c_id, [page_w])))
                 col_bounds[c_id] = (left_base, right_base)
 
+            page_lines: List[Dict[str, Any]] = []
             for b in ordered_blocks:
                 if b.get("_is_content_image"):
                     bbox = b.get("bbox", (0, 0, 0, 0))
-                    raw_document_lines.append(
+                    page_lines.append(
                         {
                             "is_image": True,
                             "rel_path": b["rel_path"],
                             "text": "",
                             "page": p_num,
                             "col": b.get("_col", 0),
+                            "x0": bbox[0],
+                            "x1": bbox[2],
                             "y0": bbox[1],
                             "y1": bbox[3],
                         }
@@ -2028,6 +2231,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                     first_span = spans[0]
                     font_name = first_span.get("font", "")
                     font_size = _line_dominant_size(line, dominant_size)
+                    is_bold = _line_is_bold(line)
 
                     x0, y0, x1, y1 = bbox
                     line_w = x1 - x0
@@ -2041,19 +2245,26 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                         and (col_right_x - x1) > 6.0
                     )
 
-                    raw_document_lines.append(
+                    page_lines.append(
                         {
                             "text": line_text,
+                            "raw_text": line_text,
                             "font": font_name,
                             "size": font_size,
+                            "is_bold": is_bold,
                             "is_indented": is_indented,
                             "is_centered": is_centered,
                             "page": p_num,
                             "col": c_id,
+                            "x0": x0,
+                            "x1": x1,
                             "y0": y0,
                             "y1": y1,
                         }
                     )
+
+            page_lines = _merge_drop_caps_in_page_lines(page_lines, dominant_size, col_bounds, page_w)
+            raw_document_lines.extend(page_lines)
 
     language = detect_pdf_language(raw_document_lines)
 
@@ -2087,17 +2298,54 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
         current_part_title = ""
         current_chap_lines: List[Dict[str, Any]] = []
         chap_counter = 1
+        line_idx = 0
+        total_doc_lines = len(raw_document_lines)
 
-        for line_obj in raw_document_lines:
+        while line_idx < total_doc_lines:
+            line_obj = raw_document_lines[line_idx]
             if line_obj.get("is_image"):
                 current_chap_lines.append(line_obj)
+                line_idx += 1
                 continue
             t = line_obj["text"].strip()
             f = line_obj["font"]
             sz = line_obj["size"]
+            bold_flag = bool(line_obj.get("is_bold", False))
 
-            if is_heading_line(t, f, sz, dominant_size):
-                clean_head = clean_pdf_text_artifacts(t, pua_map).strip()
+            if is_heading_line(t, f, sz, dominant_size, is_bold_flag=bold_flag):
+                heading_parts = [clean_pdf_text_artifacts(t, pua_map).strip()]
+                last_head_y1 = line_obj.get("y1", 0.0)
+                j = line_idx + 1
+
+                # Merge wrapped continuation lines of the same heading (e.g. long bold chapter titles)
+                while j < total_doc_lines and len(heading_parts) < 3:
+                    nxt = raw_document_lines[j]
+                    if nxt.get("is_image"):
+                        break
+                    if nxt.get("page") != line_obj.get("page") or nxt.get("col") != line_obj.get("col"):
+                        break
+                    nxt_t = clean_pdf_text_artifacts(nxt["text"], pua_map).strip()
+                    if not nxt_t or len(nxt_t) > 85:
+                        break
+                    nxt_sz = nxt.get("size", dominant_size)
+                    nxt_bold = bool(nxt.get("is_bold", False))
+                    v_gap = nxt.get("y0", 0.0) - last_head_y1
+                    if (
+                        nxt_bold == bold_flag
+                        and abs(nxt_sz - sz) <= 1.2
+                        and v_gap <= max(sz, dominant_size) * 0.65
+                        and not is_heading_line(nxt_t, nxt.get("font", ""), nxt_sz, dominant_size, is_bold_flag=nxt_bold)
+                        and not nxt_t.endswith(".")
+                        and not re.search(r"\.\s+[A-ZÁÉÍÓÚÑ]", nxt_t)
+                    ):
+                        heading_parts.append(nxt_t)
+                        last_head_y1 = nxt.get("y1", last_head_y1)
+                        j += 1
+                    else:
+                        break
+
+                clean_head = _join_dehyphenated_lines(heading_parts)
+                line_idx = j
 
                 # Top-level Part banner (e.g., "PART ONE. PHILOSOPHY")
                 if PART_REGEX.match(clean_head):
@@ -2145,6 +2393,7 @@ def extract_structured_pdf(pdf_path: str, col_mode: str = "auto") -> Dict[str, A
                 current_chap_title = clean_head
             else:
                 current_chap_lines.append(line_obj)
+                line_idx += 1
 
         if current_chap_lines:
             if current_chap_title:
