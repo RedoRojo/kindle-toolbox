@@ -383,6 +383,124 @@ class KindleToolboxCLITests(unittest.TestCase):
             self.assertIn("A un año de la masacre", data["chapters"][1]["html_body"])
             self.assertNotIn("Trabajadores Mineros de Bolivia A", data["chapters"][1]["html_body"])
 
+    def test_typographic_title_page_printed_toc_adaptive_headers_and_dotted_footnotes(self):
+        from core.pdf_to_epub import extract_structured_pdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "raw_export.pdf"
+            doc = pymupdf.open()
+
+            # Page 1: Typographic title page (portadilla) with junk DTP metadata (.qxd / Administrador)
+            p1 = doc.new_page(width=595, height=842)
+            p1.insert_text((170, 170), "BOLCHEVISMO", fontsize=36, fontname="hebo")
+            p1.insert_text((130, 210), "EL CAMINO A LA REVOLUCIÓN", fontsize=22, fontname="hebo")
+            p1.insert_text((160, 250), "Historia del Partido Bolchevique", fontsize=16, fontname="heit")
+            p1.insert_text((240, 380), "Alan Woods", fontsize=22)
+            p1.insert_text((195, 600), "Fundación Federico Engels", fontsize=16)
+
+            # Page 2: Copyright / credits page
+            p2 = doc.new_page(width=595, height=842)
+            p2.insert_text((88, 170), "Primera edición: mayo 2003\n© 2003, Fundación Federico Engels\nISBN: 84-932118-3-4", fontsize=11)
+
+            # Page 3: Pre-TOC front matter ('Agradecimientos')
+            p3 = doc.new_page(width=595, height=842)
+            p3.insert_text((220, 160), "Agradecimientos", fontsize=19, fontname="hebo")
+            p3.insert_text(
+                (88, 220),
+                "El material para el presente libro ha tomado forma durante un largo período de tiempo y colaboración editorial constante.",
+                fontsize=13,
+            )
+            p3.insert_text(
+                (88, 250),
+                "Agradezco a todos los compañeros que revisaron los borradores, verificaron fuentes históricas y prepararon esta edición.",
+                fontsize=13,
+            )
+
+            # Page 4: Printed TOC with spaced dot leaders and page numbers on following lines
+            p4 = doc.new_page(width=595, height=842)
+            p4.insert_text((260, 140), "Índice", fontsize=19, fontname="hebo")
+            toc_lines = [
+                ("Prefacio del autor . . . . . . . . . . . .", 180),
+                ("5", 196),
+                ("PRIMERA PARTE: EL NACIMIENTO DEL MARXISMO RUSO", 224),
+                ("La muerte de un autócrata . . . . . . . . .", 248),
+                ("6", 264),
+                ("Id al pueblo . . . . . . . . . . . . . . .", 288),
+                ("7", 304),
+                ("Bibliografía . . . . . . . . . . . . . . . .", 332),
+                ("8", 348),
+            ]
+            for txt, y in toc_lines:
+                p4.insert_text((88, y), txt, fontsize=11)
+
+            def add_running_header(pg, left, right):
+                pg.insert_text((88, 84), left, fontsize=9.5)
+                pg.insert_text((440, 84), right, fontsize=9.5)
+
+            # Page 5: Prefacio del autor
+            p5 = doc.new_page(width=595, height=842)
+            add_running_header(p5, "PREFACIO DEL AUTOR", "5")
+            p5.insert_text((200, 175), "PREFACIO DEL AUTOR", fontsize=15, fontname="hebo")
+            p5.insert_text((88, 220), "Este prefacio explica por qué estudiar la historia del movimiento obrero ruso.", fontsize=13)
+            p5.insert_text((88, 250), "Segundo párrafo de introducción con referencia histórica clara.", fontsize=13)
+            p5.insert_text((88, 280), "Tercer párrafo del prefacio para dar cuerpo narrativo a la página.", fontsize=13)
+
+            # Page 6: Part One + Chapter 1 + dotted footnote 1
+            p6 = doc.new_page(width=595, height=842)
+            add_running_header(p6, "6", "BOLCHEVISMO: EL CAMINO A LA REVOLUCIÓN")
+            p6.insert_text((88, 175), "PRIMERA PARTE", fontsize=15, fontname="hebo")
+            p6.insert_text((88, 205), "El nacimiento del marxismo ruso", fontsize=24, fontname="hebo")
+            p6.insert_text((88, 260), "LA MUERTE DE UN AUTÓCRATA", fontsize=13, fontname="hebo")
+            p6.insert_text((88, 300), "El zarismo enfrentó una crisis profunda en el siglo diecinueve1.", fontsize=13)
+            p6.insert_text((88, 330), "El sistema autocrático se apoyaba en la policía y la burocracia.", fontsize=13)
+            p6.insert_text((88, 730), "1. Kropotkin, Memorias de un revolucionario, pág. 20.", fontsize=9.3)
+
+            # Page 7: Chapter 2 ('¡ID AL PUEBLO!' with punctuation difference)
+            p7 = doc.new_page(width=595, height=842)
+            add_running_header(p7, "EL NACIMIENTO DEL MARXISMO RUSO", "7")
+            p7.insert_text((88, 140), "¡ID AL PUEBLO!", fontsize=13, fontname="hebo")
+            p7.insert_text((88, 180), "Este movimiento de jóvenes revolucionarios recorrió el campo ruso.", fontsize=13)
+            p7.insert_text((88, 210), "Pronto comprendieron la necesidad de organizar a la clase obrera.", fontsize=13)
+            p7.insert_text((88, 240), "Aquí concluye el análisis de los narodniki en la década de 1870.", fontsize=13)
+
+            # Page 8: Bibliografía (back-matter level 1, outside Part One)
+            p8 = doc.new_page(width=595, height=842)
+            add_running_header(p8, "8", "BOLCHEVISMO: EL CAMINO A LA REVOLUCIÓN")
+            p8.insert_text((240, 160), "Bibliografía", fontsize=19, fontname="hebo")
+            p8.insert_text((88, 210), "Lenin, V. I., Obras Completas. Editorial Progreso, Moscú.", fontsize=13)
+            p8.insert_text((88, 240), "Trotsky, L., Historia de la Revolución Rusa. Madrid.", fontsize=13)
+            p8.insert_text((88, 270), "Carr, E. H., La revolución bolchevique. Alianza Editorial.", fontsize=13)
+
+            doc.set_metadata({"title": "01-PREVIO_Bol.qxd", "author": "Administrador"})
+            doc.save(str(pdf_path))
+            doc.close()
+
+            data = extract_structured_pdf(str(pdf_path))
+            self.assertEqual(data["title"], "BOLCHEVISMO: EL CAMINO A LA REVOLUCIÓN")
+            self.assertEqual(data["author"], "Alan Woods")
+            self.assertIn("ISBN: 84-932118-3-4", data["edition_info"])
+            self.assertEqual(
+                [c["title"] for c in data["chapters"]],
+                [
+                    "Agradecimientos",
+                    "Prefacio del autor",
+                    "La muerte de un autócrata",
+                    "Id al pueblo",
+                    "Bibliografía",
+                ],
+            )
+            self.assertEqual(data["chapters"][2]["part"], "PRIMERA PARTE: EL NACIMIENTO DEL MARXISMO RUSO")
+            self.assertEqual(data["chapters"][3]["part"], "PRIMERA PARTE: EL NACIMIENTO DEL MARXISMO RUSO")
+            self.assertEqual(data["chapters"][4]["part"], "")
+            # Dotted numeric footnote extracted and linked
+            self.assertEqual(data["chapters"][2]["footnotes_count"], 1)
+            self.assertIn('epub:type="noteref"', data["chapters"][2]["html_body"])
+            self.assertIn("Kropotkin, Memorias de un revolucionario", data["chapters"][2]["html_body"])
+            # Running headers stripped cleanly from body text
+            all_bodies = "\n".join(c["html_body"] for c in data["chapters"])
+            self.assertNotIn("BOLCHEVISMO: EL CAMINO A LA REVOLUCIÓN", all_bodies)
+            self.assertNotIn(". . . .", all_bodies)
+
 
 if __name__ == "__main__":
     unittest.main()
